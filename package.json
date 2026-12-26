@@ -1,0 +1,52 @@
+{
+  "name": "@artificial-persona/local",
+  "version": "0.1.0",
+  "description": "Local-first, open-source MCP persona server for solo developers. Share AGENTS.md instructions, SKILL.md skills, files, and private notes across Claude Code, Cursor, VS Code, and Codex on your own machine.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "ap-local": "./cli.mjs"
+  },
+  "files": [
+    "cli.mjs",
+    "src",
+    "ui",
+    "Dockerfile",
+    "docker-compose.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node cli.mjs start",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.1",
+    "fflate": "^0.8.4"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "ai-agents",
+    "agents-md",
+    "skills",
+    "local-first",
+    "claude",
+    "cursor",
+    "codex"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Artificial-Persona/artificial-persona-local.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Artificial-Persona/artificial-persona-local/issues"
+  },
+  "homepage": "https://artificialpersona.org/local"
+}

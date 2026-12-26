@@ -1,0 +1,108 @@
+# Artificial Persona Local (`@artificial-persona/local`)
+
+**Tell AI once. All your local apps know.**
+
+Artificial Persona Local is an open-source (MIT), self-hosted MCP server for solo developers. It stores isolated personas on your own disk—each with its own `AGENTS.md` standing instructions, `SKILL.md` playbooks, workspace files, and private notes—so Claude Code, Cursor, VS Code, and Codex share the same context without copy-pasting.
+
+Needs Node.js 22 or newer. No external database, cloud account, or API key required.
+
+## Quickstart
+
+```sh
+git clone https://github.com/Artificial-Persona/artificial-persona-local
+cd artificial-persona-local
+npm ci
+npm start
+```
+
+Open `http://127.0.0.1:4311` to view and edit your personas (`work` and `personal` are created on first run).
+
+To install the `ap-local` command globally from your checkout:
+
+```sh
+npm link
+```
+
+### Connect a project folder (zero tokens committed)
+
+```sh
+ap-local link work
+```
+
+This adds a stdio MCP entry (`ap-local mcp --persona work`) to `.mcp.json`, `.cursor/mcp.json`, and `.vscode/mcp.json`, keeping other servers untouched and writing no bearer tokens into your repository.
+
+To connect over Streamable HTTP instead, copy the snippet from the local Web UI or run:
+
+```sh
+export AP_LOCAL_TOKEN_WORK=$(ap-local token work)
+ap-local link work --http
+```
+
+### Run with Docker
+
+```sh
+docker compose up -d
+```
+
+The container binds strictly to `127.0.0.1:4311` and persists persona folders in a local volume.
+
+## On-disk layout
+
+Everything is plain, readable, Git-friendly files inside `~/.artificial-persona-local` (override with `AP_LOCAL_DATA_DIR`):
+
+```text
+~/.artificial-persona-local/
+├── config.json                 # Local persona metadata & per-persona bearer tokens (0600)
+└── personas/
+    ├── work/
+    │   ├── AGENTS.md           # Standing instructions
+    │   ├── skills/
+    │   │   └── <name>/SKILL.md # Portable Agent Skills
+    │   ├── files/              # Persona workspace files
+    │   └── memory.json         # Private notes (artificial-persona.memory.v1)
+    └── personal/
+        └── ...
+```
+
+## CLI reference
+
+| Command | What it does |
+| --- | --- |
+| `ap-local start [--port 4311] [--read-only]` | Start the localhost Web UI and Streamable HTTP MCP server |
+| `ap-local mcp --persona <slug> [--read-only]` | Serve one persona over stdio MCP |
+| `ap-local personas list` | List local personas and counts |
+| `ap-local personas create <slug> [--name NAME]` | Create a new isolated persona |
+| `ap-local personas rm <slug> --yes` | Delete a persona and its local folder |
+| `ap-local token <slug> [--rotate]` | Print or rotate a persona's HTTP bearer token |
+| `ap-local link <slug> [--http] [--dry-run]` | Configure Claude Code, Cursor, and VS Code in the current project |
+| `ap-local unlink [--dry-run]` | Remove local Artificial Persona config entries |
+| `ap-local export <slug> [-o FILE] [--memory-only]` | Export portable ZIP or `memory.json` |
+| `ap-local import <slug> <FILE>` | Import a portable ZIP or `memory.json` |
+
+## Security defaults
+
+- **Loopback only:** Binds to `127.0.0.1` by default and validates `Host` and `Origin` headers to protect against DNS rebinding and cross-site requests.
+- **Per-persona isolation:** Each persona has its own random bearer token (`apl_p_...`). A token for `personal` is rejected (`HTTP 403`) on `/p/work/mcp`.
+- **Confined file access:** File and skill operations resolve canonical paths inside each persona folder and refuse symbolic links and `..` traversal.
+
+See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
+
+## Local Edition vs. Artificial Persona Cloud
+
+Exports from Local Edition use the portable `artificial-persona-export/v1` and `artificial-persona.memory.v1` formats, so you can move your personas to [artificialpersona.org](https://artificialpersona.org) whenever you outgrow a single machine.
+
+| Capability | Local Edition (MIT) | Artificial Persona Cloud |
+| --- | --- | --- |
+| Isolated personas (`AGENTS.md`, `SKILL.md`, files, private notes) | Single machine | Synced across devices, web & mobile AI apps |
+| Search | Local keyword search | Semantic + keyword search across files & memory |
+| Memory | Single-user private notes | Team workspaces, company & client memory with role-based access control |
+| Connected MCP servers | Connect directly in your AI client | Managed OAuth vault, multi-account routing, tool review & approvals |
+| Teams & enterprise governance | — | Organizations, SSO, approval workflows, version history & audit logs |
+
+## Contributing
+
+Contributions are welcome! Open an issue for bugs or feature ideas, or submit a pull request for new AI client configs, local UI improvements, MCP fixes, or docs. See [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) to get started.
+
+## License
+
+[MIT](LICENSE)

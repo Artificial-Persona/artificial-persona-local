@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { unzipSync } from "fflate";
+import { loadConfig } from "../src/config.mjs";
+import { linkProject, unlinkProject } from "../src/link.mjs";
+import {
+  exportMemoryJson,
+  exportPersonaZip,
+  importMemoryJson,
+  importPersonaZip,
+} from "../src/portable.mjs";
+import { LocalPersonaStore, MEMORY_FORMAT } from "../src/store.mjs";
+
+test("portable ZIP and memory.json export/import round-trip without leaking tokens", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "ap-local-port-"));
+  try {
+    const store = new LocalPersonaStore(dir);
+    store.ensureStarterPersonas();
+    store.writeInstructions("work", "# Work\nKeep commits small.");
+    store.writeSkill("work", {
+      name: "triage",
+      markdown: "---\nname: triage\ndescription: Bug triage checklist\n---\n\nCheck logs first.\n",
+    });
+    store.writeFile("work", { path: "/specs/api.md", content: "# API Spec\nGET /health" });
+    store.saveNote("work", {
+      text: "Deploy window is Tuesday 10:00 UTC.",
+      kind: "convention",
+      key: "convention:deploy",
+      topic: "ops",
+      pinned: true,
+    });
+
+    const cfg = loadConfig(dir);
+    const workToken = cfg.personas.work.token;
+
+    // Export memory JSON
+    const mem = exportMemoryJson(store, "work");
+    assert.equal(mem.format, MEMORY_FORMAT);
+    assert.equal(mem.notes.length, 1);
+
+    // Export portable ZIP
+    const zipBytes = exportPersonaZip(store, "work");
+    const entries = unzipSync(zipBytes);
+    assert.ok(entries["manifest.json"]);
+    assert.ok(entries["personas/work/files/AGENTS.md"]);
+    assert.ok(entries["personas/work/files/skills/triage/SKILL.md"]);
+    assert.ok(entries["personas/work/files/specs/api.md"]);
+    assert.ok(entries["personas/work/memory.json"]);
+
+    // Verify no tokens or secrets appear anywhere in archive
+    for (const [name, bytes] of Object.entries(entries)) {
+      const text = new TextDecoder("utf-8").decode(bytes);
+      assert.equal(text.includes(workToken), false, `Token leaked into ${name}`);
+      assert.equal(text.includes(cfg.uiToken), false, `UI token leaked into ${name}`);
+    }
+
+    // Import archive into a brand-new persona
+    const imported = importPersonaZip(store, "migrated", zipBytes);
+    assert.equal(imported.instructionsImported, true);
+    assert.equal(imported.skillsImported, 1);
+    assert.equal(imported.filesImported, 1);
+    assert.equal(imported.memory.imported, 1);
+
+    assert.match(store.readInstructions("migrated"), /Keep commits small/);
+    assert.equal(store.listSkills("migrated")[0].name, "triage");
+    assert.match(store.readFile("migrated", { path: "/specs/api.md" }).content, /GET \/health/);
+    assert.equal(store.listNotes("migrated").length, 1);
+
+    // Re-importing same memory JSON updates cleanly without duplicates
+    const dupRes = importMemoryJson(store, "migrated", mem);
+    assert.equal(dupRes.imported, 0);
+    assert.equal(dupRes.updated, 1);
+    assert.equal(store.listNotes("migrated").length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("linkProject and unlinkProject preserve sibling MCP servers and write zero tokens", () => {
+  const proj = mkdtempSync(path.join(os.tmpdir(), "ap-local-link-"));
+  try {
+    writeFileSync(
+      path.join(proj, ".mcp.json"),
+      JSON.stringify({ mcpServers: { existing: { command: "echo", args: ["ok"] } } }, null, 2)
+    );
+
+    const linked = linkProject(proj, "work");
+    assert.equal(linked.mode, "stdio");
+    assert.equal(linked.changed.length, 3);
+
+    const mcpJson = JSON.parse(readFileSync(path.join(proj, ".mcp.json"), "utf8"));
+    assert.deepEqual(mcpJson.mcpServers.existing, { command: "echo", args: ["ok"] });
+    assert.deepEqual(mcpJson.mcpServers["artificial-persona-local"], {
+      command: "ap-local",
+      args: ["mcp", "--persona", "work"],
+    });
+    assert.equal(JSON.stringify(mcpJson).includes("apl_p_"), false);
+
+    const unlinked = unlinkProject(proj);
+    assert.equal(unlinked.removed.length, 3);
+
+    const after = JSON.parse(readFileSync(path.join(proj, ".mcp.json"), "utf8"));
+    assert.deepEqual(after.mcpServers, { existing: { command: "echo", args: ["ok"] } });
+    // Files that only had our entry were removed cleanly
+    assert.equal(existsSync(path.join(proj, ".cursor", "mcp.json")), false);
+    assert.equal(existsSync(path.join(proj, ".vscode", "mcp.json")), false);
+  } finally {
+    rmSync(proj, { recursive: true, force: true });
+  }
+});

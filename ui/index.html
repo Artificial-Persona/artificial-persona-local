@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Artificial Persona Local</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <div>
+            <div class="brand-title">Artificial Persona</div>
+            <div class="brand-sub">Local Edition</div>
+          </div>
+        </div>
+
+        <div class="sidebar-header">
+          <span>Personas</span>
+          <button id="btn-new-persona" class="btn btn-sm" type="button">+ New</button>
+        </div>
+
+        <form id="new-persona-form" class="card inline-form hidden">
+          <label>
+            Slug
+            <input name="slug" type="text" placeholder="client-acme" required pattern="[a-z0-9][a-z0-9-]*" />
+          </label>
+          <label>
+            Name
+            <input name="displayName" type="text" placeholder="Client Acme" required />
+          </label>
+          <label>
+            Tagline
+            <input name="tagline" type="text" placeholder="Optional short description" />
+          </label>
+          <div class="row-actions">
+            <button class="btn btn-primary btn-sm" type="submit">Create</button>
+            <button id="btn-cancel-persona" class="btn btn-sm" type="button">Cancel</button>
+          </div>
+        </form>
+
+        <nav id="persona-list" class="persona-list" aria-label="Personas"></nav>
+
+        <div class="sidebar-footer">
+          <div class="muted small">Local-first · Loopback only</div>
+          <a class="small link" href="https://artificialpersona.org" target="_blank" rel="noreferrer">
+            Need teams &amp; cloud sync?
+          </a>
+        </div>
+      </aside>
+
+      <main class="workspace">
+        <header class="topbar">
+          <div>
+            <h1 id="persona-title">Select a persona</h1>
+            <p id="persona-meta" class="muted small"></p>
+          </div>
+          <div class="topbar-actions">
+            <a id="btn-export-zip" class="btn btn-sm" download>Export ZIP</a>
+            <a id="btn-export-memory" class="btn btn-sm" download>Export memory.json</a>
+            <button id="btn-delete-persona" class="btn btn-sm btn-danger" type="button">Delete</button>
+          </div>
+        </header>
+
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="instructions" role="tab" type="button">AGENTS.md</button>
+          <button class="tab" data-tab="notes" role="tab" type="button">Notes</button>
+          <button class="tab" data-tab="skills" role="tab" type="button">Skills</button>
+          <button class="tab" data-tab="files" role="tab" type="button">Files</button>
+          <button class="tab" data-tab="connect" role="tab" type="button">Connect</button>
+        </div>
+
+        <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+        <section id="tab-instructions" class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Standing instructions (AGENTS.md)</h2>
+              <p class="muted small">Read by every local AI app connected to this persona.</p>
+            </div>
+            <div class="row-actions">
+              <span id="agents-chars" class="muted small">0 chars</span>
+              <button id="btn-save-agents" class="btn btn-primary btn-sm" type="button">Save AGENTS.md</button>
+            </div>
+          </div>
+          <textarea id="agents-editor" class="code-area" spellcheck="false"></textarea>
+        </section>
+
+        <section id="tab-notes" class="panel hidden">
+          <div class="panel-header">
+            <div>
+              <h2>Private notes</h2>
+              <p class="muted small">Stored in plain <code>memory.json</code> (artificial-persona.memory.v1).</p>
+            </div>
+            <div class="row-actions">
+              <input id="notes-search" type="search" placeholder="Search notes..." />
+              <label class="btn btn-sm file-btn">
+                Import JSON
+                <input id="input-import-memory" type="file" accept=".json,application/json" hidden />
+              </label>
+            </div>
+          </div>
+
+          <form id="note-form" class="card note-form">
+            <div class="grid-3">
+              <label>
+                Kind
+                <select name="kind">
+                  <option value="fact" selected>fact</option>
+                  <option value="decision">decision</option>
+                  <option value="convention">convention</option>
+                  <option value="preference">preference</option>
+                  <option value="profile">profile</option>
+                  <option value="handoff">handoff</option>
+                  <option value="reflection">reflection</option>
+                </select>
+              </label>
+              <label>
+                Topic
+                <input name="topic" type="text" placeholder="general" />
+              </label>
+              <label>
+                Key (optional upsert key)
+                <input name="key" type="text" placeholder="decision:api-style" />
+              </label>
+            </div>
+            <label>
+              Note text
+              <textarea name="text" rows="2" placeholder="Write a concise fact or preference (never store secrets)..." required></textarea>
+            </label>
+            <div class="row-actions between">
+              <label class="checkbox-label">
+                <input name="pinned" type="checkbox" />
+                Pin in startup brief
+              </label>
+              <button class="btn btn-primary btn-sm" type="submit">Save note</button>
+            </div>
+          </form>
+
+          <div id="notes-list" class="stack"></div>
+        </section>
+
+        <section id="tab-skills" class="panel hidden">
+          <div class="panel-header">
+            <div>
+              <h2>Portable skills (SKILL.md)</h2>
+              <p class="muted small">Stored under <code>skills/&lt;name&gt;/SKILL.md</code> with YAML frontmatter.</p>
+            </div>
+            <button id="btn-new-skill" class="btn btn-sm" type="button">+ New skill</button>
+          </div>
+          <div class="split">
+            <div id="skills-list" class="list-pane"></div>
+            <div class="editor-pane">
+              <div class="row-actions between">
+                <input id="skill-name" type="text" placeholder="skill-name (e.g. code-review)" />
+                <div class="row-actions">
+                  <button id="btn-save-skill" class="btn btn-primary btn-sm" type="button">Save skill</button>
+                  <button id="btn-delete-skill" class="btn btn-sm btn-danger" type="button">Delete</button>
+                </div>
+              </div>
+              <textarea id="skill-editor" class="code-area" spellcheck="false" placeholder="---&#10;name: code-review&#10;description: Checklist for reviewing pull requests&#10;---&#10;&#10;# Code Review"></textarea>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-files" class="panel hidden">
+          <div class="panel-header">
+            <div>
+              <h2>Workspace files</h2>
+              <p class="muted small">Plain files stored under <code>files/</code> inside this persona.</p>
+            </div>
+            <button id="btn-new-file" class="btn btn-sm" type="button">+ New file</button>
+          </div>
+          <div class="split">
+            <div id="files-list" class="list-pane"></div>
+            <div class="editor-pane">
+              <div class="row-actions between">
+                <input id="file-path" type="text" placeholder="/notes/architecture.md" />
+                <div class="row-actions">
+                  <button id="btn-save-file" class="btn btn-primary btn-sm" type="button">Save file</button>
+                  <button id="btn-delete-file" class="btn btn-sm btn-danger" type="button">Delete</button>
+                </div>
+              </div>
+              <textarea id="file-editor" class="code-area" spellcheck="false" placeholder="File contents..."></textarea>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-connect" class="panel hidden">
+          <div class="panel-header">
+            <div>
+              <h2>Connect local AI apps</h2>
+              <p class="muted small">Each persona has its own localhost MCP endpoint and bearer token.</p>
+            </div>
+          </div>
+
+          <div class="card stack">
+            <div>
+              <div class="label">MCP Endpoint (Streamable HTTP)</div>
+              <div class="copy-row">
+                <code id="connect-url"></code>
+                <button id="btn-copy-url" class="btn btn-sm" type="button">Copy</button>
+              </div>
+            </div>
+
+            <div>
+              <div class="label">Persona Bearer Token</div>
+              <div class="copy-row">
+                <code id="connect-token">••••••••••••••••</code>
+                <button id="btn-toggle-token" class="btn btn-sm" type="button">Reveal</button>
+                <button id="btn-copy-token" class="btn btn-sm" type="button">Copy</button>
+                <button id="btn-rotate-token" class="btn btn-sm btn-danger" type="button">Rotate</button>
+              </div>
+            </div>
+
+            <div>
+              <div class="label">CLI Project Link (Stdio — no token committed to Git)</div>
+              <div class="copy-row">
+                <code id="connect-cli"></code>
+                <button id="btn-copy-cli" class="btn btn-sm" type="button">Copy</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="snippets-grid">
+            <div class="card">
+              <div class="row-actions between">
+                <strong>Claude Code (.mcp.json)</strong>
+                <button class="btn btn-sm copy-snippet" data-snippet="claudeCode" type="button">Copy</button>
+              </div>
+              <pre id="snippet-claudeCode" class="snippet"></pre>
+            </div>
+            <div class="card">
+              <div class="row-actions between">
+                <strong>Cursor (.cursor/mcp.json)</strong>
+                <button class="btn btn-sm copy-snippet" data-snippet="cursor" type="button">Copy</button>
+              </div>
+              <pre id="snippet-cursor" class="snippet"></pre>
+            </div>
+            <div class="card">
+              <div class="row-actions between">
+                <strong>VS Code (.vscode/mcp.json)</strong>
+                <button class="btn btn-sm copy-snippet" data-snippet="vscode" type="button">Copy</button>
+              </div>
+              <pre id="snippet-vscode" class="snippet"></pre>
+            </div>
+            <div class="card">
+              <div class="row-actions between">
+                <strong>Codex (.codex/config.toml)</strong>
+                <button class="btn btn-sm copy-snippet" data-snippet="codexToml" type="button">Copy</button>
+              </div>
+              <pre id="snippet-codexToml" class="snippet"></pre>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

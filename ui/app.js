@@ -1,0 +1,520 @@
+const state = {
+  personas: [],
+  activeSlug: null,
+  activeTab: "instructions",
+  connectData: null,
+  tokenRevealed: false,
+  activeSkill: null,
+  activeFile: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+let toastTimer = null;
+function showToast(message, isError = false) {
+  const el = $("toast");
+  el.textContent = message;
+  el.classList.toggle("error", isError);
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 3500);
+}
+
+async function api(url, opts = {}) {
+  const headers = {
+    "X-AP-Local": "1",
+    ...(opts.body ? { "Content-Type": "application/json" } : {}),
+    ...(opts.headers || {}),
+  };
+  const res = await fetch(url, { ...opts, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+async function copyText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(`Copied ${label}.`);
+  } catch {
+    showToast("Clipboard unavailable.", true);
+  }
+}
+
+function renderPersonaList() {
+  const nav = $("persona-list");
+  nav.replaceChildren();
+  for (const p of state.personas) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `persona-item${p.slug === state.activeSlug ? " active" : ""}`;
+    const nameEl = document.createElement("div");
+    nameEl.textContent = p.displayName;
+    const slugEl = document.createElement("div");
+    slugEl.className = "slug";
+    slugEl.textContent = p.slug;
+    btn.append(nameEl, slugEl);
+    btn.addEventListener("click", () => selectPersona(p.slug));
+    nav.appendChild(btn);
+  }
+}
+
+async function loadPersonas(preferredSlug = null) {
+  const { personas } = await api("/api/personas");
+  state.personas = personas;
+  const target =
+    (preferredSlug && personas.some((p) => p.slug === preferredSlug) && preferredSlug) ||
+    (state.activeSlug && personas.some((p) => p.slug === state.activeSlug) && state.activeSlug) ||
+    personas[0]?.slug ||
+    null;
+
+  state.activeSlug = target;
+  renderPersonaList();
+  if (target) {
+    await selectPersona(target);
+  } else {
+    $("persona-title").textContent = "No personas yet";
+    $("persona-meta").textContent = "Create your first persona from the sidebar.";
+  }
+}
+
+async function selectPersona(slug) {
+  state.activeSlug = slug;
+  state.tokenRevealed = false;
+  state.activeSkill = null;
+  state.activeFile = null;
+  renderPersonaList();
+
+  const p = state.personas.find((x) => x.slug === slug);
+  $("persona-title").textContent = p ? p.displayName : slug;
+  const stats = p?.stats;
+  $("persona-meta").textContent = stats
+    ? `${slug} · ${stats.notesCount} notes · ${stats.skillsCount} skills · ${stats.filesCount} files`
+    : slug;
+
+  $("btn-export-zip").href = `/api/personas/${encodeURIComponent(slug)}/export.zip`;
+  $("btn-export-memory").href = `/api/personas/${encodeURIComponent(slug)}/memory.json`;
+
+  await refreshActiveTab();
+}
+
+async function refreshActiveTab() {
+  if (!state.activeSlug) return;
+  if (state.activeTab === "instructions") await loadInstructions();
+  else if (state.activeTab === "notes") await loadNotes();
+  else if (state.activeTab === "skills") await loadSkills();
+  else if (state.activeTab === "files") await loadFiles();
+  else if (state.activeTab === "connect") await loadConnect();
+}
+
+async function loadInstructions() {
+  const { markdown } = await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/instructions`);
+  $("agents-editor").value = markdown || "";
+  $("agents-chars").textContent = `${(markdown || "").length} chars`;
+}
+
+async function saveInstructions() {
+  if (!state.activeSlug) return;
+  const markdown = $("agents-editor").value;
+  await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/instructions`, {
+    method: "PUT",
+    body: JSON.stringify({ markdown }),
+  });
+  $("agents-chars").textContent = `${markdown.length} chars`;
+  showToast("Saved AGENTS.md.");
+}
+
+async function loadNotes() {
+  const q = $("notes-search").value.trim();
+  const qs = q ? `?q=${encodeURIComponent(q)}` : "";
+  const { notes } = await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/notes${qs}`);
+  const list = $("notes-list");
+  list.replaceChildren();
+
+  if (notes.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "muted small";
+    empty.textContent = q ? "No matching notes." : "No saved notes yet.";
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const n of notes) {
+    const card = document.createElement("div");
+    card.className = "note-card";
+
+    const body = document.createElement("div");
+    const badges = document.createElement("div");
+    badges.className = "note-badges";
+    if (n.pinned) {
+      const b = document.createElement("span");
+      b.className = "badge badge-pin";
+      b.textContent = "pinned";
+      badges.appendChild(b);
+    }
+    for (const val of [n.kind, n.topic, n.key].filter(Boolean)) {
+      const b = document.createElement("span");
+      b.className = "badge";
+      b.textContent = val;
+      badges.appendChild(b);
+    }
+    const textEl = document.createElement("div");
+    textEl.textContent = n.text;
+    body.append(badges, textEl);
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn btn-sm btn-danger";
+    del.textContent = "Delete";
+    del.addEventListener("click", async () => {
+      try {
+        await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/notes/${encodeURIComponent(n.id)}`, {
+          method: "DELETE",
+        });
+        showToast("Note deleted.");
+        await loadNotes();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    card.append(body, del);
+    list.appendChild(card);
+  }
+}
+
+async function loadSkills() {
+  const { skills } = await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/skills`);
+  const list = $("skills-list");
+  list.replaceChildren();
+  if (skills.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "muted small";
+    empty.textContent = "No skills yet.";
+    list.appendChild(empty);
+  }
+  for (const s of skills) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `list-item${s.name === state.activeSkill ? " active" : ""}`;
+    btn.textContent = s.name;
+    btn.addEventListener("click", () => openSkill(s.name));
+    list.appendChild(btn);
+  }
+  if (state.activeSkill && skills.some((s) => s.name === state.activeSkill)) {
+    await openSkill(state.activeSkill);
+  } else if (skills[0]) {
+    await openSkill(skills[0].name);
+  } else {
+    $("skill-name").value = "";
+    $("skill-editor").value = "";
+  }
+}
+
+async function openSkill(name) {
+  state.activeSkill = name;
+  const { skill } = await api(
+    `/api/personas/${encodeURIComponent(state.activeSlug)}/skills/item?name=${encodeURIComponent(name)}`
+  );
+  $("skill-name").value = skill.name;
+  $("skill-editor").value = skill.markdown;
+  for (const el of $("skills-list").querySelectorAll(".list-item")) {
+    el.classList.toggle("active", el.textContent === name);
+  }
+}
+
+async function loadFiles() {
+  const { entries } = await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/files`);
+  const files = entries.filter((e) => e.kind === "file");
+  const list = $("files-list");
+  list.replaceChildren();
+  if (files.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "muted small";
+    empty.textContent = "No files yet.";
+    list.appendChild(empty);
+  }
+  for (const f of files) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `list-item${f.path === state.activeFile ? " active" : ""}`;
+    btn.textContent = f.path;
+    btn.addEventListener("click", () => openFile(f.path));
+    list.appendChild(btn);
+  }
+  if (state.activeFile && files.some((f) => f.path === state.activeFile)) {
+    await openFile(state.activeFile);
+  } else if (files[0]) {
+    await openFile(files[0].path);
+  } else {
+    $("file-path").value = "";
+    $("file-editor").value = "";
+  }
+}
+
+async function openFile(filePath) {
+  state.activeFile = filePath;
+  const data = await api(
+    `/api/personas/${encodeURIComponent(state.activeSlug)}/files/content?path=${encodeURIComponent(filePath)}`
+  );
+  $("file-path").value = data.path;
+  $("file-editor").value = data.binary ? `[Binary file: ${data.mimeType}, ${data.sizeBytes} bytes]` : data.content;
+  $("file-editor").readOnly = Boolean(data.binary);
+  for (const el of $("files-list").querySelectorAll(".list-item")) {
+    el.classList.toggle("active", el.textContent === filePath);
+  }
+}
+
+function renderConnect() {
+  const d = state.connectData;
+  if (!d) return;
+  $("connect-url").textContent = d.snippets.url;
+  $("connect-token").textContent = state.tokenRevealed ? d.token : "••••••••••••••••••••••••";
+  $("btn-toggle-token").textContent = state.tokenRevealed ? "Hide" : "Reveal";
+  $("connect-cli").textContent = `ap-local link ${d.slug}`;
+
+  const mask = (obj) =>
+    JSON.stringify(obj, null, 2).replaceAll(
+      d.token,
+      state.tokenRevealed ? d.token : "<YOUR_PERSONA_TOKEN>"
+    );
+
+  $("snippet-claudeCode").textContent = mask(d.snippets.claudeCode);
+  $("snippet-cursor").textContent = mask(d.snippets.cursor);
+  $("snippet-vscode").textContent = mask(d.snippets.vscode);
+  $("snippet-codexToml").textContent = d.snippets.codexToml;
+}
+
+async function loadConnect() {
+  state.connectData = await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/connect`);
+  renderConnect();
+}
+
+// Event bindings
+document.querySelectorAll(".tab").forEach((tab) => {
+  tab.addEventListener("click", async () => {
+    state.activeTab = tab.dataset.tab;
+    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
+    document.querySelectorAll(".panel").forEach((p) => {
+      p.classList.toggle("hidden", p.id !== `tab-${state.activeTab}`);
+    });
+    await refreshActiveTab().catch((err) => showToast(err.message, true));
+  });
+});
+
+$("btn-new-persona").addEventListener("click", () => {
+  $("new-persona-form").classList.toggle("hidden");
+});
+$("btn-cancel-persona").addEventListener("click", () => {
+  $("new-persona-form").classList.add("hidden");
+});
+$("new-persona-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  try {
+    const { persona } = await api("/api/personas", {
+      method: "POST",
+      body: JSON.stringify({
+        slug: fd.get("slug"),
+        displayName: fd.get("displayName"),
+        tagline: fd.get("tagline"),
+      }),
+    });
+    e.target.reset();
+    $("new-persona-form").classList.add("hidden");
+    showToast(`Created persona "${persona.slug}".`);
+    await loadPersonas(persona.slug);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("btn-delete-persona").addEventListener("click", async () => {
+  if (!state.activeSlug) return;
+  if (!confirm(`Permanently delete local persona "${state.activeSlug}" and all of its files?`)) return;
+  try {
+    await api(`/api/personas/${encodeURIComponent(state.activeSlug)}`, { method: "DELETE" });
+    showToast(`Deleted "${state.activeSlug}".`);
+    state.activeSlug = null;
+    await loadPersonas();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("agents-editor").addEventListener("input", () => {
+  $("agents-chars").textContent = `${$("agents-editor").value.length} chars`;
+});
+$("agents-editor").addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    saveInstructions().catch((err) => showToast(err.message, true));
+  }
+});
+$("btn-save-agents").addEventListener("click", () => {
+  saveInstructions().catch((err) => showToast(err.message, true));
+});
+
+let searchTimer = null;
+$("notes-search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => loadNotes().catch((err) => showToast(err.message, true)), 180);
+});
+
+$("note-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!state.activeSlug) return;
+  const fd = new FormData(e.target);
+  try {
+    await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/notes`, {
+      method: "POST",
+      body: JSON.stringify({
+        kind: fd.get("kind"),
+        topic: fd.get("topic") || "general",
+        key: fd.get("key") || null,
+        text: fd.get("text"),
+        pinned: fd.get("pinned") === "on",
+      }),
+    });
+    e.target.reset();
+    showToast("Note saved.");
+    await loadNotes();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("input-import-memory").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file || !state.activeSlug) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    const res = await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/import/memory`, {
+      method: "POST",
+      body: JSON.stringify(parsed),
+    });
+    showToast(`Imported: ${res.imported} added, ${res.updated} updated, ${res.skipped} skipped.`);
+    await loadNotes();
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    e.target.value = "";
+  }
+});
+
+$("btn-new-skill").addEventListener("click", () => {
+  state.activeSkill = null;
+  $("skill-name").value = "";
+  $("skill-editor").value = "---\nname: my-skill\ndescription: Short description of when to use this skill\n---\n\n# My Skill\n";
+  $("skill-name").focus();
+});
+
+$("btn-save-skill").addEventListener("click", async () => {
+  if (!state.activeSlug) return;
+  const name = $("skill-name").value.trim();
+  const markdown = $("skill-editor").value;
+  try {
+    await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/skills`, {
+      method: "PUT",
+      body: JSON.stringify({ name, markdown }),
+    });
+    state.activeSkill = name;
+    showToast(`Saved skill "${name}".`);
+    await loadSkills();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("btn-delete-skill").addEventListener("click", async () => {
+  const name = $("skill-name").value.trim();
+  if (!state.activeSlug || !name) return;
+  if (!confirm(`Delete skill "${name}"?`)) return;
+  try {
+    await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/skills?name=${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    });
+    state.activeSkill = null;
+    showToast(`Deleted skill "${name}".`);
+    await loadSkills();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("btn-new-file").addEventListener("click", () => {
+  state.activeFile = null;
+  $("file-path").value = "/notes/example.md";
+  $("file-editor").readOnly = false;
+  $("file-editor").value = "";
+  $("file-path").focus();
+});
+
+$("btn-save-file").addEventListener("click", async () => {
+  if (!state.activeSlug) return;
+  const filePath = $("file-path").value.trim();
+  const content = $("file-editor").value;
+  try {
+    await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/files`, {
+      method: "PUT",
+      body: JSON.stringify({ path: filePath, content }),
+    });
+    state.activeFile = filePath.startsWith("/") ? filePath : `/${filePath}`;
+    showToast(`Saved ${state.activeFile}.`);
+    await loadFiles();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("btn-delete-file").addEventListener("click", async () => {
+  const filePath = $("file-path").value.trim();
+  if (!state.activeSlug || !filePath) return;
+  if (!confirm(`Delete file "${filePath}"?`)) return;
+  try {
+    await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/files?path=${encodeURIComponent(filePath)}`, {
+      method: "DELETE",
+    });
+    state.activeFile = null;
+    showToast(`Deleted ${filePath}.`);
+    await loadFiles();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("btn-toggle-token").addEventListener("click", () => {
+  state.tokenRevealed = !state.tokenRevealed;
+  renderConnect();
+});
+$("btn-copy-url").addEventListener("click", () => state.connectData && copyText(state.connectData.snippets.url, "endpoint URL"));
+$("btn-copy-token").addEventListener("click", () => state.connectData && copyText(state.connectData.token, "bearer token"));
+$("btn-copy-cli").addEventListener("click", () => state.connectData && copyText(`ap-local link ${state.connectData.slug}`, "CLI command"));
+$("btn-rotate-token").addEventListener("click", async () => {
+  if (!state.activeSlug) return;
+  if (!confirm("Rotate this persona's bearer token? Existing HTTP connections will need the new token.")) return;
+  try {
+    state.connectData = await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/token/rotate`, {
+      method: "POST",
+    });
+    state.tokenRevealed = true;
+    renderConnect();
+    showToast("Rotated bearer token.");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+document.querySelectorAll(".copy-snippet").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    if (!state.connectData) return;
+    const key = btn.dataset.snippet;
+    const raw = state.connectData.snippets[key];
+    const text = typeof raw === "string" ? raw : JSON.stringify(raw, null, 2);
+    copyText(text, key);
+  });
+});
+
+loadPersonas().catch((err) => showToast(err.message, true));

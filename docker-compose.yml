@@ -1,0 +1,11 @@
+services:
+  ap-local:
+    build: .
+    ports:
+      - "127.0.0.1:4311:4311"
+    volumes:
+      - ap_local_data:/data
+    restart: unless-stopped
+
+volumes:
+  ap_local_data:

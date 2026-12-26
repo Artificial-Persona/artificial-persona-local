@@ -1,0 +1,794 @@
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import path from "node:path";
+import {
+  ensurePersonaConfig,
+  loadConfig,
+  removePersonaConfig,
+  updatePersonaConfig,
+} from "./config.mjs";
+import {
+  atomicWriteFile,
+  isProbablyText,
+  isValidSlug,
+  mimeForPath,
+  normalizeSkillName,
+  normalizeVirtualPath,
+  resolveConfinedPath,
+} from "./fs-safe.mjs";
+import { makeSnippet, rankByKeyword } from "./search.mjs";
+
+export const MEMORY_FORMAT = "artificial-persona.memory.v1";
+export const MAX_FILE_BYTES = 5 * 1024 * 1024;
+export const MAX_NOTE_CHARS = 1200;
+export const MAX_NOTES_PER_PERSONA = 2000;
+export const VALID_NOTE_KINDS = [
+  "fact",
+  "decision",
+  "convention",
+  "preference",
+  "profile",
+  "handoff",
+  "reflection",
+];
+
+const KEY_RE = /^[a-z0-9][a-z0-9:._/-]{0,119}$/;
+
+/**
+ * Basic safety check to prevent accidentally saving obvious credentials in plain-text notes.
+ */
+const OBVIOUS_SECRET_RE =
+  /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|\b(?:password|passphrase|passwd|secret|api[-_ ]?key|access[-_ ]?token)\b[^.\n]{0,20}?(?:\bis\b|:|=)\s*["'`]?(?=\S*\d)\S{8,}|\b(?:sk|pk|ghp|gho|github_pat|xox[bp]|AKIA)[-_]?[A-Za-z0-9_-]{12,}/i;
+
+export function containsObviousSecret(text) {
+  return OBVIOUS_SECRET_RE.test(String(text ?? ""));
+}
+
+const DEFAULT_AGENTS_MD = (displayName) => `# ${displayName}
+
+Add standing instructions for this persona here. Every connected AI app reads this file when connecting to this persona.
+
+## Working style
+- Keep answers concise and direct.
+- Check existing files, skills, and saved notes before making assumptions.
+`;
+
+export function parseSkillFrontmatter(markdown) {
+  const text = String(markdown ?? "").replace(/\r\n?/g, "\n");
+  const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(text);
+  if (!match) return { name: "", description: "", body: text };
+
+  const fields = {};
+  for (const line of match[1].split("\n")) {
+    const idx = line.indexOf(":");
+    if (idx <= 0) continue;
+    const key = line.slice(0, idx).trim().toLowerCase();
+    let val = line.slice(idx + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    fields[key] = val;
+  }
+
+  return {
+    name: fields.name || "",
+    description: fields.description || "",
+    body: text.slice(match[0].length),
+  };
+}
+
+export class LocalPersonaStore {
+  constructor(dataDir) {
+    this.dataDir = path.resolve(dataDir);
+    mkdirSync(path.join(this.dataDir, "personas"), { recursive: true });
+  }
+
+  personasRoot() {
+    return path.join(this.dataDir, "personas");
+  }
+
+  personaDir(slug) {
+    if (!isValidSlug(slug)) {
+      throw new Error(`Invalid persona slug "${slug}".`);
+    }
+    return path.join(this.personasRoot(), slug);
+  }
+
+  filesDir(slug) {
+    return path.join(this.personaDir(slug), "files");
+  }
+
+  skillsDir(slug) {
+    return path.join(this.personaDir(slug), "skills");
+  }
+
+  agentsPath(slug) {
+    return path.join(this.personaDir(slug), "AGENTS.md");
+  }
+
+  memoryPath(slug) {
+    return path.join(this.personaDir(slug), "memory.json");
+  }
+
+  ensureStarterPersonas() {
+    const cfg = loadConfig(this.dataDir);
+    if (Object.keys(cfg.personas).length > 0) return;
+    this.createPersona({
+      slug: "work",
+      displayName: "Work",
+      tagline: "Engineering, projects, and work context.",
+    });
+    this.createPersona({
+      slug: "personal",
+      displayName: "Personal",
+      tagline: "Personal notes and side projects.",
+    });
+  }
+
+  listPersonas() {
+    const cfg = loadConfig(this.dataDir);
+    return Object.values(cfg.personas)
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+      .map((p) => {
+        const stats = this.exists(p.slug) ? this.getPersonaStatus(p.slug) : null;
+        return {
+          slug: p.slug,
+          displayName: p.displayName,
+          tagline: p.tagline || "",
+          createdAt: p.createdAt,
+          stats,
+        };
+      });
+  }
+
+  exists(slug) {
+    if (!isValidSlug(slug)) return false;
+    const cfg = loadConfig(this.dataDir);
+    return Boolean(cfg.personas[slug]) && existsSync(this.personaDir(slug));
+  }
+
+  getPersona(slug) {
+    const cfg = loadConfig(this.dataDir);
+    const entry = cfg.personas[slug];
+    if (!entry || !existsSync(this.personaDir(slug))) return null;
+    return {
+      slug: entry.slug,
+      displayName: entry.displayName,
+      tagline: entry.tagline || "",
+      createdAt: entry.createdAt,
+    };
+  }
+
+  requirePersona(slug) {
+    const persona = this.getPersona(slug);
+    if (!persona) throw new Error(`Persona "${slug}" not found.`);
+    return persona;
+  }
+
+  createPersona({ slug, displayName, tagline = "", agentsMd } = {}) {
+    const cleanSlug = String(slug ?? "").trim().toLowerCase();
+    if (!isValidSlug(cleanSlug)) {
+      throw new Error(
+        `Invalid slug "${slug}". Use 1-48 lowercase letters, digits, or dashes (not reserved).`
+      );
+    }
+    if (this.exists(cleanSlug)) {
+      throw new Error(`Persona "${cleanSlug}" already exists.`);
+    }
+    const cleanName = String(displayName || cleanSlug).trim().slice(0, 80);
+    const entry = ensurePersonaConfig(this.dataDir, cleanSlug, {
+      displayName: cleanName,
+      tagline: String(tagline || "").trim().slice(0, 200),
+    });
+
+    const dir = this.personaDir(cleanSlug);
+    mkdirSync(path.join(dir, "files"), { recursive: true });
+    mkdirSync(path.join(dir, "skills"), { recursive: true });
+
+    const initialAgents =
+      typeof agentsMd === "string" ? agentsMd : DEFAULT_AGENTS_MD(cleanName);
+    atomicWriteFile(this.agentsPath(cleanSlug), initialAgents);
+    if (!existsSync(this.memoryPath(cleanSlug))) {
+      atomicWriteFile(
+        this.memoryPath(cleanSlug),
+        JSON.stringify({ format: MEMORY_FORMAT, notes: [] }, null, 2) + "\n"
+      );
+    }
+
+    return {
+      slug: entry.slug,
+      displayName: entry.displayName,
+      tagline: entry.tagline || "",
+      token: entry.token,
+      createdAt: entry.createdAt,
+    };
+  }
+
+  updatePersona(slug, patch) {
+    this.requirePersona(slug);
+    const updated = updatePersonaConfig(this.dataDir, slug, patch);
+    return {
+      slug: updated.slug,
+      displayName: updated.displayName,
+      tagline: updated.tagline || "",
+      createdAt: updated.createdAt,
+    };
+  }
+
+  deletePersona(slug) {
+    this.requirePersona(slug);
+    const dir = this.personaDir(slug);
+    rmSync(dir, { recursive: true, force: true });
+    removePersonaConfig(this.dataDir, slug);
+    return { deleted: slug };
+  }
+
+  // ---------- Standing instructions (AGENTS.md) ----------
+
+  readInstructions(slug) {
+    this.requirePersona(slug);
+    const file = this.agentsPath(slug);
+    if (!existsSync(file)) return "";
+    return readFileSync(file, "utf8").replace(/\r\n?/g, "\n");
+  }
+
+  writeInstructions(slug, markdown) {
+    this.requirePersona(slug);
+    if (typeof markdown !== "string") throw new Error("markdown must be a string.");
+    if (Buffer.byteLength(markdown, "utf8") > MAX_FILE_BYTES) {
+      throw new Error("AGENTS.md exceeds the 5 MiB limit.");
+    }
+    const normalized = markdown.replace(/\r\n?/g, "\n");
+    atomicWriteFile(this.agentsPath(slug), normalized);
+    return { path: "/AGENTS.md", bytes: Buffer.byteLength(normalized, "utf8") };
+  }
+
+  // ---------- Private notes (memory.json) ----------
+
+  _readMemoryFile(slug) {
+    this.requirePersona(slug);
+    const file = this.memoryPath(slug);
+    if (!existsSync(file)) return [];
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      return Array.isArray(parsed?.notes) ? parsed.notes : [];
+    } catch {
+      return [];
+    }
+  }
+
+  _writeMemoryFile(slug, notes) {
+    atomicWriteFile(
+      this.memoryPath(slug),
+      JSON.stringify({ format: MEMORY_FORMAT, notes }, null, 2) + "\n"
+    );
+  }
+
+  listNotes(slug, { kind = null, topic = null, includeExpired = false } = {}) {
+    const now = Date.now();
+    let notes = this._readMemoryFile(slug);
+    if (!includeExpired) {
+      notes = notes.filter((n) => !n.expiresAt || n.expiresAt > now);
+    }
+    if (kind) {
+      notes = notes.filter((n) => n.kind === kind);
+    }
+    if (topic) {
+      const t = String(topic).trim().toLowerCase();
+      notes = notes.filter((n) => String(n.topic || "").toLowerCase() === t);
+    }
+    return notes.sort(
+      (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.updatedAt || 0) - (a.updatedAt || 0)
+    );
+  }
+
+  searchNotes(slug, { query = "", kind = null, topic = null, limit = 15 } = {}) {
+    const max = Math.min(50, Math.max(1, Number(limit) || 15));
+    const notes = this.listNotes(slug, { kind, topic });
+    if (!String(query || "").trim()) {
+      return notes.slice(0, max);
+    }
+    const ranked = rankByKeyword(notes, query, (n) => ({
+      title: `${n.topic || ""} ${n.kind || ""} ${(n.key || "").replace(/[:-]/g, " ")}`,
+      body: n.text || "",
+    }));
+    return ranked.slice(0, max).map((r) => r.item);
+  }
+
+  saveNote(
+    slug,
+    {
+      text,
+      kind = "fact",
+      key = null,
+      topic = null,
+      pinned = false,
+      ttlDays = null,
+      source = "agent",
+    } = {}
+  ) {
+    this.requirePersona(slug);
+    const cleanText = String(text ?? "").trim();
+    if (!cleanText) throw new Error("Memory text is required.");
+    if (cleanText.length > MAX_NOTE_CHARS) {
+      throw new Error(`Memory text must be at most ${MAX_NOTE_CHARS} characters.`);
+    }
+    if (containsObviousSecret(cleanText)) {
+      throw new Error("Refused to save memory: text appears to contain a secret or credential.");
+    }
+
+    const cleanKind = kind && VALID_NOTE_KINDS.includes(kind) ? kind : "fact";
+    let cleanKey = null;
+    if (key !== null && key !== undefined && String(key).trim() !== "") {
+      const k = String(key).trim().toLowerCase();
+      if (!KEY_RE.test(k)) {
+        throw new Error("Invalid memory key. Use lowercase letters, digits, :, ., _, /, or -.");
+      }
+      cleanKey = k;
+    }
+
+    const cleanTopic =
+      String(topic ?? "").trim().slice(0, 64) ||
+      (cleanKey && cleanKey.includes(":") ? cleanKey.split(":")[1] : "") ||
+      "general";
+
+    const now = Date.now();
+    const expiresAt =
+      ttlDays && Number.isFinite(Number(ttlDays)) && Number(ttlDays) > 0
+        ? now + Math.min(365, Math.floor(Number(ttlDays))) * 86_400_000
+        : null;
+
+    const notes = this._readMemoryFile(slug).filter((n) => !n.expiresAt || n.expiresAt > now);
+    const existingIdx = cleanKey ? notes.findIndex((n) => n.key === cleanKey) : -1;
+
+    if (existingIdx >= 0) {
+      const prev = notes[existingIdx];
+      const updated = {
+        ...prev,
+        text: cleanText,
+        kind: cleanKind,
+        topic: cleanTopic,
+        pinned: typeof pinned === "boolean" ? pinned : Boolean(prev.pinned),
+        source: String(source || prev.source || "agent"),
+        updatedAt: now,
+        expiresAt,
+      };
+      notes[existingIdx] = updated;
+      this._writeMemoryFile(slug, notes);
+      return { status: "updated", note: updated };
+    }
+
+    if (notes.length >= MAX_NOTES_PER_PERSONA) {
+      throw new Error(`Persona "${slug}" reached the local limit of ${MAX_NOTES_PER_PERSONA} notes.`);
+    }
+
+    const created = {
+      id: randomUUID(),
+      topic: cleanTopic,
+      text: cleanText,
+      kind: cleanKind,
+      key: cleanKey,
+      pinned: Boolean(pinned),
+      source: String(source || "agent"),
+      createdAt: now,
+      updatedAt: now,
+      expiresAt,
+    };
+    notes.push(created);
+    this._writeMemoryFile(slug, notes);
+    return { status: "added", note: created };
+  }
+
+  forgetNote(slug, { id = null, key = null } = {}) {
+    this.requirePersona(slug);
+    if (!id && !key) throw new Error("Provide either id or key to forget a note.");
+    const notes = this._readMemoryFile(slug);
+    const idx = notes.findIndex(
+      (n) => (id && n.id === id) || (key && n.key === String(key).trim().toLowerCase())
+    );
+    if (idx === -1) return { removed: false };
+    const [removed] = notes.splice(idx, 1);
+    this._writeMemoryFile(slug, notes);
+    return { removed: true, id: removed.id };
+  }
+
+  buildMemoryBrief(slug, { topic = null, maxChars = 2400 } = {}) {
+    const notes = this.listNotes(slug);
+    if (notes.length === 0) return { text: null, shown: 0, total: 0 };
+
+    const focus = String(topic || "").trim().toLowerCase();
+    const priority = (n) => {
+      if (n.pinned) return 0;
+      if (n.kind === "profile") return 1;
+      if (focus && (String(n.topic || "").toLowerCase() === focus || String(n.key || "").includes(focus))) {
+        return 2;
+      }
+      return 3;
+    };
+    const ordered = [...notes].sort(
+      (a, b) => priority(a) - priority(b) || (b.updatedAt || 0) - (a.updatedAt || 0)
+    );
+
+    const lines = [];
+    let used = 0;
+    for (const n of ordered) {
+      const date = new Date(n.updatedAt || n.createdAt || Date.now()).toISOString().slice(0, 10);
+      const tag = [n.pinned ? "[pinned]" : "", n.kind, n.topic].filter(Boolean).join(" · ");
+      const keyPart = n.key ? `key ${n.key}, ` : "";
+      const line = `- ${tag}: ${n.text.replace(/\s+/g, " ")} (${keyPart}id ${n.id}, ${date})`;
+      if (used + line.length > maxChars && lines.length > 0) break;
+      lines.push(line);
+      used += line.length + 1;
+    }
+
+    const header =
+      lines.length < notes.length
+        ? `Saved notes (${lines.length} of ${notes.length}; call persona_search_memory for more):`
+        : `Saved notes (${lines.length}):`;
+    return {
+      text: `${header}\n${lines.join("\n")}`,
+      shown: lines.length,
+      total: notes.length,
+    };
+  }
+
+  // ---------- Local files (personas/<slug>/files/) ----------
+
+  _walkFiles(rootDir, baseVirtual, maxDepth, depth = 0, out = []) {
+    if (!existsSync(rootDir)) return out;
+    const entries = readdirSync(rootDir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
+    for (const entry of entries) {
+      if (entry.name.startsWith(".tmp-")) continue;
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(rootDir, entry.name);
+      const vpath = baseVirtual === "/" ? `/${entry.name}` : `${baseVirtual}/${entry.name}`;
+      if (entry.isDirectory()) {
+        out.push({ path: vpath, kind: "folder" });
+        if (depth + 1 < maxDepth) {
+          this._walkFiles(full, vpath, maxDepth, depth + 1, out);
+        }
+      } else if (entry.isFile()) {
+        const st = statSync(full);
+        out.push({
+          path: vpath,
+          kind: "file",
+          sizeBytes: st.size,
+          mimeType: mimeForPath(vpath),
+          updatedAt: Math.floor(st.mtimeMs),
+        });
+      }
+    }
+    return out;
+  }
+
+  listFiles(slug, { folder = "/", maxDepth = 4, limit = 200 } = {}) {
+    this.requirePersona(slug);
+    const { virtualPath, fullPath } = resolveConfinedPath(this.filesDir(slug), folder, {
+      allowRoot: true,
+    });
+    if (!existsSync(fullPath)) return { folder: virtualPath, entries: [], truncated: false };
+    const st = lstatSync(fullPath);
+    if (!st.isDirectory()) throw new Error(`"${virtualPath}" is not a folder.`);
+    const depthCap = Math.min(8, Math.max(1, Number(maxDepth) || 4));
+    const maxItems = Math.min(500, Math.max(1, Number(limit) || 200));
+    const all = this._walkFiles(fullPath, virtualPath, depthCap);
+    return {
+      folder: virtualPath,
+      entries: all.slice(0, maxItems),
+      truncated: all.length > maxItems,
+    };
+  }
+
+  readFile(slug, { path: filePath, offset = 1, limit = 200 } = {}) {
+    this.requirePersona(slug);
+    const { virtualPath, fullPath } = resolveConfinedPath(this.filesDir(slug), filePath);
+    if (!existsSync(fullPath)) throw new Error(`File "${virtualPath}" not found.`);
+    const st = lstatSync(fullPath);
+    if (st.isDirectory()) throw new Error(`"${virtualPath}" is a folder, not a file.`);
+
+    const buf = readFileSync(fullPath);
+    const mimeType = mimeForPath(virtualPath);
+    if (!isProbablyText(buf)) {
+      if (buf.length > 2 * 1024 * 1024) {
+        return {
+          path: virtualPath,
+          mimeType,
+          sizeBytes: buf.length,
+          binary: true,
+          message: "Binary file exceeds 2 MiB inline limit.",
+        };
+      }
+      return {
+        path: virtualPath,
+        mimeType,
+        sizeBytes: buf.length,
+        binary: true,
+        contentBase64: buf.toString("base64"),
+      };
+    }
+
+    const lines = buf.toString("utf8").replace(/\r\n?/g, "\n").split("\n");
+    const startLine = Math.max(1, Math.floor(Number(offset) || 1));
+    const maxLines = Math.min(500, Math.max(1, Math.floor(Number(limit) || 200)));
+    const slice = lines.slice(startLine - 1, startLine - 1 + maxLines);
+    const nextOffset = startLine - 1 + slice.length < lines.length ? startLine + slice.length : null;
+    return {
+      path: virtualPath,
+      mimeType,
+      sizeBytes: buf.length,
+      binary: false,
+      totalLines: lines.length,
+      offset: startLine,
+      nextOffset,
+      content: slice.join("\n"),
+    };
+  }
+
+  writeFile(slug, { path: filePath, content, contentBase64 } = {}) {
+    this.requirePersona(slug);
+    const { virtualPath, fullPath } = resolveConfinedPath(this.filesDir(slug), filePath);
+    let data;
+    if (typeof contentBase64 === "string") {
+      data = Buffer.from(contentBase64, "base64");
+    } else if (typeof content === "string") {
+      data = Buffer.from(content.replace(/\r\n?/g, "\n"), "utf8");
+    } else {
+      throw new Error("Provide content or contentBase64.");
+    }
+    if (data.length > MAX_FILE_BYTES) {
+      throw new Error(`File exceeds maximum size of ${MAX_FILE_BYTES} bytes.`);
+    }
+    if (existsSync(fullPath) && lstatSync(fullPath).isDirectory()) {
+      throw new Error(`Cannot overwrite folder "${virtualPath}" with a file.`);
+    }
+    atomicWriteFile(fullPath, data);
+    return {
+      path: virtualPath,
+      sizeBytes: data.length,
+      mimeType: mimeForPath(virtualPath),
+    };
+  }
+
+  createFolder(slug, folderPath) {
+    this.requirePersona(slug);
+    const { virtualPath, fullPath } = resolveConfinedPath(this.filesDir(slug), folderPath);
+    if (existsSync(fullPath) && !lstatSync(fullPath).isDirectory()) {
+      throw new Error(`A file already exists at "${virtualPath}".`);
+    }
+    mkdirSync(fullPath, { recursive: true });
+    return { path: virtualPath, kind: "folder" };
+  }
+
+  deleteFile(slug, targetPath) {
+    this.requirePersona(slug);
+    const { virtualPath, fullPath } = resolveConfinedPath(this.filesDir(slug), targetPath);
+    if (!existsSync(fullPath)) throw new Error(`Path "${virtualPath}" not found.`);
+    rmSync(fullPath, { recursive: true, force: true });
+    return { deleted: virtualPath };
+  }
+
+  searchFiles(slug, { query, folder = "/", limit = 20 } = {}) {
+    this.requirePersona(slug);
+    const cleanQuery = String(query ?? "").trim();
+    if (!cleanQuery) throw new Error("query is required.");
+    const max = Math.min(50, Math.max(1, Number(limit) || 20));
+    const listing = this.listFiles(slug, { folder, maxDepth: 8, limit: 500 });
+    const docs = [];
+
+    for (const entry of listing.entries) {
+      if (entry.kind !== "file" || entry.sizeBytes > 512 * 1024) continue;
+      const { fullPath } = resolveConfinedPath(this.filesDir(slug), entry.path);
+      const buf = readFileSync(fullPath);
+      if (!isProbablyText(buf)) continue;
+      docs.push({
+        path: entry.path,
+        sizeBytes: entry.sizeBytes,
+        text: buf.toString("utf8"),
+      });
+    }
+
+    const ranked = rankByKeyword(docs, cleanQuery, (d) => ({
+      title: d.path,
+      body: d.text,
+    }));
+
+    return ranked.slice(0, max).map((r) => ({
+      path: r.item.path,
+      sizeBytes: r.item.sizeBytes,
+      excerpt: makeSnippet(r.item.text, cleanQuery),
+    }));
+  }
+
+  // ---------- Portable skills (personas/<slug>/skills/<name>/SKILL.md) ----------
+
+  listSkills(slug) {
+    this.requirePersona(slug);
+    const root = this.skillsDir(slug);
+    if (!existsSync(root)) return [];
+    const results = [];
+
+    const walk = (dir, rel) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+        a.name.localeCompare(b.name)
+      )) {
+        if (entry.isSymbolicLink() || entry.name.startsWith(".tmp-")) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full, rel ? `${rel}/${entry.name}` : entry.name);
+        } else if (entry.isFile() && entry.name.toLowerCase() === "skill.md" && rel) {
+          const text = readFileSync(full, "utf8");
+          const meta = parseSkillFrontmatter(text);
+          results.push({
+            name: rel,
+            title: meta.name || rel,
+            description: meta.description || "",
+            path: `/skills/${rel}/SKILL.md`,
+            uri: `skill://${slug}/${rel}/SKILL.md`,
+            sizeBytes: Buffer.byteLength(text, "utf8"),
+          });
+        }
+      }
+    };
+
+    walk(root, "");
+    return results.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  searchSkills(slug, { query = "", limit = 15 } = {}) {
+    const max = Math.min(50, Math.max(1, Number(limit) || 15));
+    const skills = this.listSkills(slug);
+    if (!String(query || "").trim()) return skills.slice(0, max);
+
+    const docs = skills.map((s) => {
+      const { fullPath } = resolveConfinedPath(this.skillsDir(slug), `/${s.name}/SKILL.md`);
+      const text = readFileSync(fullPath, "utf8");
+      return { ...s, text };
+    });
+
+    const ranked = rankByKeyword(docs, query, (s) => ({
+      title: `${s.name} ${s.title} ${s.description}`,
+      body: s.text,
+    }));
+
+    return ranked.slice(0, max).map(({ item: { text: _t, ...meta } }) => meta);
+  }
+
+  loadSkill(slug, name) {
+    this.requirePersona(slug);
+    const clean = normalizeSkillName(name);
+    if (!clean) throw new Error(`Invalid skill name "${name}".`);
+
+    const skillDirRes = resolveConfinedPath(this.skillsDir(slug), `/${clean}`);
+    const skillMdRes = resolveConfinedPath(this.skillsDir(slug), `/${clean}/SKILL.md`);
+    if (!existsSync(skillMdRes.fullPath)) {
+      throw new Error(`Skill "${clean}" not found.`);
+    }
+    const markdown = readFileSync(skillMdRes.fullPath, "utf8").replace(/\r\n?/g, "\n");
+    const meta = parseSkillFrontmatter(markdown);
+
+    const companions = [];
+    if (existsSync(skillDirRes.fullPath)) {
+      const walk = (dir, rel) => {
+        for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+          a.name.localeCompare(b.name)
+        )) {
+          if (entry.isSymbolicLink() || entry.name.startsWith(".tmp-")) continue;
+          const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(full, nextRel);
+          else if (entry.isFile() && nextRel.toLowerCase() !== "skill.md") {
+            companions.push({
+              path: `/skills/${clean}/${nextRel}`,
+              uri: `skill://${slug}/${clean}/${nextRel}`,
+              sizeBytes: statSync(full).size,
+            });
+          }
+        }
+      };
+      walk(skillDirRes.fullPath, "");
+    }
+
+    return {
+      name: clean,
+      title: meta.name || clean,
+      description: meta.description || "",
+      path: `/skills/${clean}/SKILL.md`,
+      uri: `skill://${slug}/${clean}/SKILL.md`,
+      markdown,
+      companions,
+    };
+  }
+
+  readSkillAsset(slug, skillRelPath) {
+    this.requirePersona(slug);
+    const norm = normalizeVirtualPath(skillRelPath);
+    if (!norm || norm === "/") throw new Error("Invalid skill asset path.");
+    const { fullPath } = resolveConfinedPath(this.skillsDir(slug), norm);
+    if (!existsSync(fullPath) || lstatSync(fullPath).isDirectory()) {
+      throw new Error(`Skill asset "${norm}" not found.`);
+    }
+    const buf = readFileSync(fullPath);
+    const mimeType = mimeForPath(norm);
+    return {
+      path: `/skills${norm}`,
+      mimeType,
+      binary: !isProbablyText(buf),
+      text: isProbablyText(buf) ? buf.toString("utf8") : undefined,
+      blob: isProbablyText(buf) ? undefined : buf.toString("base64"),
+    };
+  }
+
+  writeSkill(slug, { name, markdown } = {}) {
+    this.requirePersona(slug);
+    const clean = normalizeSkillName(name);
+    if (!clean) throw new Error(`Invalid skill name "${name}".`);
+    if (typeof markdown !== "string" || !markdown.trim()) {
+      throw new Error("Skill markdown is required.");
+    }
+    if (Buffer.byteLength(markdown, "utf8") > MAX_FILE_BYTES) {
+      throw new Error("Skill markdown exceeds 5 MiB limit.");
+    }
+    const meta = parseSkillFrontmatter(markdown);
+    if (!meta.name || !meta.description) {
+      throw new Error("SKILL.md must include YAML frontmatter with both name and description.");
+    }
+    const { fullPath } = resolveConfinedPath(this.skillsDir(slug), `/${clean}/SKILL.md`);
+    atomicWriteFile(fullPath, markdown.replace(/\r\n?/g, "\n"));
+    return {
+      name: clean,
+      title: meta.name,
+      description: meta.description,
+      path: `/skills/${clean}/SKILL.md`,
+    };
+  }
+
+  deleteSkill(slug, name) {
+    this.requirePersona(slug);
+    const clean = normalizeSkillName(name);
+    if (!clean) throw new Error(`Invalid skill name "${name}".`);
+    const { fullPath } = resolveConfinedPath(this.skillsDir(slug), `/${clean}`);
+    if (!existsSync(fullPath)) throw new Error(`Skill "${clean}" not found.`);
+    rmSync(fullPath, { recursive: true, force: true });
+    return { deleted: clean };
+  }
+
+  // ---------- Status summary ----------
+
+  getPersonaStatus(slug) {
+    const persona = this.requirePersona(slug);
+    const instructions = this.readInstructions(slug);
+    const notes = this.listNotes(slug);
+    const skills = this.listSkills(slug);
+    const files = this.listFiles(slug, { folder: "/", maxDepth: 8, limit: 500 }).entries.filter(
+      (e) => e.kind === "file"
+    );
+    const totalBytes =
+      Buffer.byteLength(instructions, "utf8") +
+      files.reduce((sum, f) => sum + (f.sizeBytes || 0), 0) +
+      skills.reduce((sum, s) => sum + (s.sizeBytes || 0), 0);
+
+    return {
+      slug: persona.slug,
+      displayName: persona.displayName,
+      tagline: persona.tagline,
+      instructionsChars: instructions.length,
+      notesCount: notes.length,
+      skillsCount: skills.length,
+      filesCount: files.length,
+      totalBytes,
+    };
+  }
+}
