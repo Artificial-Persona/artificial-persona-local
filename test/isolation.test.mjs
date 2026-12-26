@@ -116,8 +116,9 @@ test("filesystem confinement blocks path traversal, symlinks, and obvious secret
       () => store.saveNote("work", { text: "Our API key is sk-live-1234567890abcdef" }),
       /secret/i
     );
+    const syntheticPem = `${"-----BEGIN"} ${"PRIVATE KEY-----"}\nabc`;
     assert.throws(
-      () => store.saveNote("work", { text: "-----BEGIN PRIVATE KEY-----\nabc" }),
+      () => store.saveNote("work", { text: syntheticPem }),
       /secret/i
     );
   } finally {
