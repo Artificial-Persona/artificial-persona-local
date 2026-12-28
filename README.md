@@ -8,6 +8,15 @@ Needs Node.js 22 or newer. No external database, cloud account, or API key requi
 
 ## Quickstart
 
+Install globally from npm:
+
+```sh
+npm install -g @artificial-persona/local
+ap-local start
+```
+
+Or run directly from source:
+
 ```sh
 git clone https://github.com/Artificial-Persona/artificial-persona-local
 cd artificial-persona-local
@@ -17,7 +26,7 @@ npm start
 
 Open `http://127.0.0.1:4311` to view and edit your personas (`work` and `personal` are created on first run).
 
-To install the `ap-local` command globally from your checkout:
+If you cloned the repository and want the `ap-local` command globally from your checkout:
 
 ```sh
 npm link
@@ -74,10 +83,13 @@ Everything is plain, readable, Git-friendly files inside `~/.artificial-persona-
 | `ap-local personas create <slug> [--name NAME]` | Create a new isolated persona |
 | `ap-local personas rm <slug> --yes` | Delete a persona and its local folder |
 | `ap-local token <slug> [--rotate]` | Print or rotate a persona's HTTP bearer token |
-| `ap-local link <slug> [--http] [--dry-run]` | Configure Claude Code, Cursor, and VS Code in the current project |
+| `ap-local link <slug> [--http] [--hooks] [--dry-run]` | Configure Claude Code, Cursor, and VS Code in the current project (add `--hooks` for Antigravity & Cursor lifecycle hooks) |
+| `ap-local hook <event> --persona <slug> [--format antigravity\|cursor\|claude]` | Run a local harness lifecycle hook (`session-start`, `pre-invocation`, `prompt-submit`, `stop`) using local instructions and notes |
 | `ap-local unlink [--dry-run]` | Remove local Artificial Persona config entries |
 | `ap-local export <slug> [-o FILE] [--memory-only]` | Export portable ZIP or `memory.json` |
 | `ap-local import <slug> <FILE>` | Import a portable ZIP or `memory.json` |
+| `ap-local push <slug> [--server URL] [--token TOKEN] [--workspace ID] [--remote SLUG] [--dry-run]` | Sync a local persona to Artificial Persona Cloud |
+| `ap-local pull <slug> [--server URL] [--token TOKEN] [--workspace ID] [--remote SLUG] [--dry-run]` | Pull instructions, skills, and notes from Artificial Persona Cloud into your local folder |
 
 ## Security defaults
 

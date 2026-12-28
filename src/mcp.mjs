@@ -292,7 +292,7 @@ export function createPersonaMcpServer(store, slug, { readOnly = false } = {}) {
   const allowedTools = new Set(tools.map((t) => t.name));
 
   const server = new Server(
-    { name: `artificial-persona-local:${slug}`, version: "0.1.0" },
+    { name: `artificial-persona-local:${slug}`, version: "0.2.0" },
     {
       capabilities: {
         tools: {},

@@ -10,6 +10,7 @@ import {
   rotatePersonaToken,
 } from "./src/config.mjs";
 import { createLocalHttpServer } from "./src/http.mjs";
+import { runLocalHook } from "./src/hook.mjs";
 import { linkProject, unlinkProject } from "./src/link.mjs";
 import { createPersonaMcpServer } from "./src/mcp.mjs";
 import {
@@ -18,6 +19,7 @@ import {
   importMemoryJson,
   importPersonaZip,
 } from "./src/portable.mjs";
+import { pullPersonaFromCloud, pushPersonaToCloud } from "./src/sync.mjs";
 import { LocalPersonaStore } from "./src/store.mjs";
 
 function parseArgs(argv) {
@@ -82,12 +84,23 @@ Usage:
     --dir <path>                           Target project folder (default: current folder)
     --http                                 Use Streamable HTTP with env-var token placeholder
     --url <url>                            Base URL for --http (default: http://127.0.0.1:4311)
+    --hooks                                Also write Antigravity (.agents/hooks.json) & Cursor hooks
     --dry-run                              Preview changes without writing files
+
+  ap-local hook <event> --persona <slug>   Run a local harness hook (session-start, pre-invocation,
+    --format <antigravity|cursor|claude>   prompt-submit, stop) using local folder instructions/notes
 
   ap-local unlink [--dir <path>]           Remove local Artificial Persona entries
 
   ap-local export <slug> [-o FILE]         Export persona as portable ZIP (or --memory-only JSON)
   ap-local import <slug> <FILE>            Import a portable ZIP or memory.json file
+  ap-local push <slug> [options]           Sync a local persona to Artificial Persona Cloud
+    --server <url>                         Cloud base URL (default: https://artificialpersona.org)
+    --token <token>                        Admin API key (or set AP_CLOUD_TOKEN)
+    --workspace <id>                       Optional target team workspace ID
+    --remote <slug>                        Optional remote persona slug (default: <slug>)
+    --dry-run                              Preview cloud sync plan without applying
+  ap-local pull <slug> [options]           Pull instructions, skills & notes from Cloud into local folder
 `);
 }
 
@@ -223,6 +236,7 @@ async function main() {
         mode,
         url,
         dataDir: flags["data-dir"] ? dataDir : null,
+        hooks: flags.hooks === true,
         dryRun: flags["dry-run"] === true,
       });
       const verb = res.dryRun ? "Would update" : "Updated";
@@ -230,6 +244,21 @@ async function main() {
       if (res.envVar) {
         console.log(`Set ${res.envVar}=$(ap-local token ${slug}) in your shell before connecting.`);
       }
+      return;
+    }
+
+    case "hook": {
+      const event = positional[1] || "session-start";
+      const slug = typeof flags.persona === "string" ? flags.persona : positional[2];
+      const stdinText = process.stdin.isTTY ? "" : readFileSync(0, "utf8");
+      const out = runLocalHook(store, {
+        event,
+        persona: slug,
+        format: typeof flags.format === "string" ? flags.format : null,
+        stdinText,
+        enforce: flags.enforce === true,
+      });
+      if (out) process.stdout.write(out);
       return;
     }
 
@@ -278,6 +307,41 @@ async function main() {
       const res = importPersonaZip(store, slug, raw);
       console.log(
         `Imported archive into "${slug}": instructions=${res.instructionsImported}, skills=${res.skillsImported}, files=${res.filesImported}, notes=${res.memory.imported + res.memory.updated}.`
+      );
+      return;
+    }
+
+    case "push": {
+      const slug = positional[1];
+      if (!slug) throw new Error("Usage: ap-local push <slug> [--server URL] [--token KEY] [--workspace ID] [--dry-run]");
+      const token = typeof flags.token === "string" ? flags.token : process.env.AP_CLOUD_TOKEN;
+      const res = await pushPersonaToCloud(store, slug, {
+        server: typeof flags.server === "string" ? flags.server : "https://artificialpersona.org",
+        token,
+        workspace: typeof flags.workspace === "string" ? flags.workspace : null,
+        remoteSlug: typeof flags.remote === "string" ? flags.remote : slug,
+        dryRun: flags["dry-run"] === true,
+      });
+      if (res.dryRun) {
+        console.log(`Dry run for "${slug}": plan ${res.planId}, ${res.operations} op(s) (${res.skillsCount} skills, ${res.filesCount} files).`);
+      } else {
+        console.log(`Pushed "${slug}" to cloud: plan ${res.planId}, ${res.skillsCount} skills, ${res.filesCount} files, ${res.notesPushed} notes.`);
+      }
+      return;
+    }
+
+    case "pull": {
+      const slug = positional[1];
+      if (!slug) throw new Error("Usage: ap-local pull <slug> [--server URL] [--token KEY] [--workspace ID]");
+      const token = typeof flags.token === "string" ? flags.token : process.env.AP_CLOUD_TOKEN;
+      const res = await pullPersonaFromCloud(store, slug, {
+        server: typeof flags.server === "string" ? flags.server : "https://artificialpersona.org",
+        token,
+        workspace: typeof flags.workspace === "string" ? flags.workspace : null,
+        remoteSlug: typeof flags.remote === "string" ? flags.remote : slug,
+      });
+      console.log(
+        `Pulled "${slug}" from cloud: instructions=${res.instructionsPulled}, skills=${res.skillsPulled}, notes=${res.notesPulled}.`
       );
       return;
     }

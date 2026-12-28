@@ -168,7 +168,7 @@ export function createLocalHttpServer(
         return sendJson(res, 200, {
           ok: true,
           service: "artificial-persona-local",
-          version: "0.1.0",
+          version: "0.2.0",
         });
       }
 
