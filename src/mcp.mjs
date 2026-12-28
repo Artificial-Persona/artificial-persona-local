@@ -91,7 +91,7 @@ function buildToolDefinitions(readOnly) {
       name: "persona_save_memory",
       title: "Save a private note",
       description:
-        "Save a short note in this persona's local memory. Reuse key to update an existing note. Never save secrets.",
+        "Save a short note in this persona's local memory. Reuse key to update an existing note; the superseded revision is kept in history. Pass expectedRevision (from persona_search_memory) to fail with a conflict instead of overwriting a note that changed since you read it; 0 means create-only. Never save secrets.",
       annotations: OVERWRITE,
       inputSchema: {
         type: "object",
@@ -103,6 +103,21 @@ function buildToolDefinitions(readOnly) {
           topic: { type: "string", maxLength: 64 },
           pinned: { type: "boolean" },
           ttlDays: { type: "integer", minimum: 1, maximum: 365 },
+          expectedRevision: { type: "integer", minimum: 0 },
+        },
+      },
+    },
+    {
+      name: "persona_memory_history",
+      title: "Read a note's revision history",
+      description:
+        "Show provenance for one note by id or key: every preserved prior revision plus the current one, with source and timestamps. Use before overwriting a decision you did not write.",
+      annotations: READ,
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          key: { type: "string" },
         },
       },
     },
@@ -359,9 +374,13 @@ export function createPersonaMcpServer(store, slug, { readOnly = false } = {}) {
               topic: args.topic,
               pinned: args.pinned,
               ttlDays: args.ttlDays,
+              expectedRevision: args.expectedRevision,
               source: "agent",
             })
           );
+
+        case "persona_memory_history":
+          return jsonText(store.getNoteHistory(slug, { id: args.id, key: args.key }));
 
         case "persona_forget_memory":
           return jsonText(store.forgetNote(slug, { id: args.id, key: args.key }));

@@ -91,6 +91,23 @@ Everything is plain, readable, Git-friendly files inside `~/.artificial-persona-
 | `ap-local push <slug> [--server URL] [--token TOKEN] [--workspace ID] [--remote SLUG] [--dry-run]` | Sync a local persona to Artificial Persona Cloud |
 | `ap-local pull <slug> [--server URL] [--token TOKEN] [--workspace ID] [--remote SLUG] [--dry-run]` | Pull instructions, skills, and notes from Artificial Persona Cloud into your local folder |
 
+## Memory provenance and conflicts
+
+Keyed notes are never silently overwritten. Every update bumps the note's
+`revision` and preserves the superseded revision (text, kind, topic, pinned,
+source, timestamps) in a capped `history` array (20 prior revisions) inside
+`memory.json`. Agents can read it with the `persona_memory_history` MCP tool
+before overwriting a decision they did not write, and can pass
+`expectedRevision` to `persona_save_memory` (0 = create-only) so a write
+based on a stale read fails with a conflict instead of clobbering newer
+memory. Re-saving identical content is a no-op.
+
+Imports follow the same rule: a keyed note from an export is applied only
+when it is provably newer (`updatedAt` greater than the existing note's);
+a stale or undated copy is reported as a conflict and left unapplied.
+Exports carry revision and history, so provenance survives a round-trip
+between machines and personas.
+
 ## Security defaults
 
 - **Loopback only:** Binds to `127.0.0.1` by default and validates `Host` and `Origin` headers to protect against DNS rebinding and cross-site requests.

@@ -30,6 +30,7 @@ export const MEMORY_FORMAT = "artificial-persona.memory.v1";
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_NOTE_CHARS = 1200;
 export const MAX_NOTES_PER_PERSONA = 2000;
+export const MAX_NOTE_HISTORY = 20;
 export const VALID_NOTE_KINDS = [
   "fact",
   "decision",
@@ -50,6 +51,65 @@ const OBVIOUS_SECRET_RE =
 
 export function containsObviousSecret(text) {
   return OBVIOUS_SECRET_RE.test(String(text ?? ""));
+}
+
+export function noteRevision(note) {
+  const r = Math.floor(Number(note?.revision));
+  return Number.isFinite(r) && r >= 1 ? r : 1;
+}
+
+function snapshotNote(note) {
+  return {
+    revision: noteRevision(note),
+    text: String(note?.text ?? ""),
+    kind: VALID_NOTE_KINDS.includes(note?.kind) ? note.kind : "fact",
+    topic: String(note?.topic ?? "general").slice(0, 64),
+    pinned: Boolean(note?.pinned),
+    source: String(note?.source ?? "agent").slice(0, 64),
+    createdAt: Number(note?.createdAt) || null,
+    updatedAt: Number(note?.updatedAt) || null,
+    expiresAt: Number(note?.expiresAt) || null,
+  };
+}
+
+/** Drops malformed, oversized, or secret-bearing history entries from imported data. */
+export function sanitizeNoteHistory(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const entry of raw) {
+    const text = String(entry?.text ?? "").trim();
+    if (!text || text.length > MAX_NOTE_CHARS || containsObviousSecret(text)) continue;
+    out.push({ ...snapshotNote(entry), text });
+  }
+  return out.slice(-MAX_NOTE_HISTORY);
+}
+
+function mergeHistory(...lists) {
+  const seen = new Set();
+  const merged = [];
+  for (const entry of lists.flat()) {
+    const sig = `${entry.revision}|${entry.updatedAt}|${entry.text}`;
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    merged.push(entry);
+  }
+  return merged
+    .sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0) || a.revision - b.revision)
+    .slice(-MAX_NOTE_HISTORY);
+}
+
+export class MemoryConflictError extends Error {
+  constructor(key, currentRevision, expectedRevision) {
+    super(
+      `Memory conflict for key "${key}": expected revision ${expectedRevision}, ` +
+        `but current revision is ${currentRevision}. Re-read the note and retry.`
+    );
+    this.name = "MemoryConflictError";
+    this.code = "MEMORY_CONFLICT";
+    this.key = key;
+    this.currentRevision = currentRevision;
+    this.expectedRevision = expectedRevision;
+  }
 }
 
 const DEFAULT_AGENTS_MD = (displayName) => `# ${displayName}
@@ -262,7 +322,13 @@ export class LocalPersonaStore {
     if (!existsSync(file)) return [];
     try {
       const parsed = JSON.parse(readFileSync(file, "utf8"));
-      return Array.isArray(parsed?.notes) ? parsed.notes : [];
+      if (!Array.isArray(parsed?.notes)) return [];
+      // Legacy notes predate provenance: they are revision 1 with no history.
+      return parsed.notes.map((n) => ({
+        ...n,
+        revision: noteRevision(n),
+        history: sanitizeNoteHistory(n?.history),
+      }));
     } catch {
       return [];
     }
@@ -275,7 +341,7 @@ export class LocalPersonaStore {
     );
   }
 
-  listNotes(slug, { kind = null, topic = null, includeExpired = false } = {}) {
+  listNotes(slug, { kind = null, topic = null, includeExpired = false, includeHistory = false } = {}) {
     const now = Date.now();
     let notes = this._readMemoryFile(slug);
     if (!includeExpired) {
@@ -288,9 +354,12 @@ export class LocalPersonaStore {
       const t = String(topic).trim().toLowerCase();
       notes = notes.filter((n) => String(n.topic || "").toLowerCase() === t);
     }
-    return notes.sort(
+    notes.sort(
       (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.updatedAt || 0) - (a.updatedAt || 0)
     );
+    // History can be 20x the note text; keep list/search payloads lean.
+    // Export passes includeHistory so provenance survives a round-trip.
+    return includeHistory ? notes : notes.map(({ history: _history, ...rest }) => rest);
   }
 
   searchNotes(slug, { query = "", kind = null, topic = null, limit = 15 } = {}) {
@@ -316,6 +385,13 @@ export class LocalPersonaStore {
       pinned = false,
       ttlDays = null,
       source = "agent",
+      expectedRevision = null,
+      // Import-only provenance preservation (never set by MCP tools):
+      history = null,
+      revision = null,
+      createdAt = null,
+      updatedAt = null,
+      expiresAt: importedExpiresAt = undefined,
     } = {}
   ) {
     this.requirePersona(slug);
@@ -343,30 +419,74 @@ export class LocalPersonaStore {
       (cleanKey && cleanKey.includes(":") ? cleanKey.split(":")[1] : "") ||
       "general";
 
-    const now = Date.now();
+    if (
+      expectedRevision !== null &&
+      expectedRevision !== undefined &&
+      (!Number.isInteger(expectedRevision) || expectedRevision < 0)
+    ) {
+      throw new Error("expectedRevision must be a non-negative integer (0 means create-only).");
+    }
+    const now = Number(updatedAt) > 0 ? Number(updatedAt) : Date.now();
     const expiresAt =
-      ttlDays && Number.isFinite(Number(ttlDays)) && Number(ttlDays) > 0
-        ? now + Math.min(365, Math.floor(Number(ttlDays))) * 86_400_000
-        : null;
+      importedExpiresAt !== undefined
+        ? Number(importedExpiresAt) > 0
+          ? Number(importedExpiresAt)
+          : null
+        : ttlDays && Number.isFinite(Number(ttlDays)) && Number(ttlDays) > 0
+          ? now + Math.min(365, Math.floor(Number(ttlDays))) * 86_400_000
+          : null;
+    const importedHistory = history === null ? null : sanitizeNoteHistory(history);
+    const importedRevision =
+      Number.isInteger(revision) && revision >= 1 ? revision : null;
 
+    if (expectedRevision !== null && expectedRevision !== undefined && !cleanKey) {
+      throw new Error("expectedRevision requires a key: it guards updates to a keyed note.");
+    }
     const notes = this._readMemoryFile(slug).filter((n) => !n.expiresAt || n.expiresAt > now);
     const existingIdx = cleanKey ? notes.findIndex((n) => n.key === cleanKey) : -1;
 
     if (existingIdx >= 0) {
       const prev = notes[existingIdx];
+      const currentRevision = noteRevision(prev);
+      if (
+        expectedRevision !== null &&
+        expectedRevision !== undefined &&
+        expectedRevision !== currentRevision
+      ) {
+        throw new MemoryConflictError(cleanKey, currentRevision, expectedRevision);
+      }
+      const nextPinned = typeof pinned === "boolean" ? pinned : Boolean(prev.pinned);
+      const unchanged =
+        prev.text === cleanText &&
+        prev.kind === cleanKind &&
+        prev.topic === cleanTopic &&
+        Boolean(prev.pinned) === nextPinned &&
+        (prev.expiresAt || null) === expiresAt;
+      if (unchanged) {
+        // Idempotent re-save (e.g. re-import): no revision bump, no history churn.
+        return { status: "unchanged", note: prev };
+      }
       const updated = {
         ...prev,
         text: cleanText,
         kind: cleanKind,
         topic: cleanTopic,
-        pinned: typeof pinned === "boolean" ? pinned : Boolean(prev.pinned),
-        source: String(source || prev.source || "agent"),
+        pinned: nextPinned,
+        source: String(source || prev.source || "agent").slice(0, 64),
+        revision: Math.max(currentRevision + 1, importedRevision || 0),
+        // Provenance is append-only: the superseded revision is preserved,
+        // never silently overwritten. Imported history is merged, not trusted blindly.
+        history: mergeHistory(prev.history || [], importedHistory || [], [snapshotNote(prev)]),
         updatedAt: now,
         expiresAt,
       };
       notes[existingIdx] = updated;
       this._writeMemoryFile(slug, notes);
       return { status: "updated", note: updated };
+    }
+
+    if (expectedRevision !== null && expectedRevision !== undefined && expectedRevision !== 0) {
+      throw new MemoryConflictError(cleanKey, 0, expectedRevision);
     }
 
     if (notes.length >= MAX_NOTES_PER_PERSONA) {
@@ -380,14 +500,32 @@ export class LocalPersonaStore {
       kind: cleanKind,
       key: cleanKey,
       pinned: Boolean(pinned),
-      source: String(source || "agent"),
-      createdAt: now,
+      source: String(source || "agent").slice(0, 64),
+      revision: importedRevision || 1,
+      history: importedHistory || [],
+      createdAt: Number(createdAt) > 0 ? Number(createdAt) : now,
       updatedAt: now,
       expiresAt,
     };
     notes.push(created);
     this._writeMemoryFile(slug, notes);
     return { status: "added", note: created };
+  }
+
+  /** Full provenance for one note: prior revisions plus the current snapshot. */
+  getNoteHistory(slug, { id = null, key = null } = {}) {
+    this.requirePersona(slug);
+    if (!id && !key) throw new Error("Provide either id or key to read note history.");
+    const note = this._readMemoryFile(slug).find(
+      (n) => (id && n.id === id) || (key && n.key === String(key).trim().toLowerCase())
+    );
+    if (!note) throw new Error("Note not found in this persona.");
+    const { history, ...current } = note;
+    return {
+      note: current,
+      revision: noteRevision(note),
+      history: [...(history || []), snapshotNote(note)],
+    };
   }
 
   forgetNote(slug, { id = null, key = null } = {}) {

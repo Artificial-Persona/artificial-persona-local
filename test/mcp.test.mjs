@@ -48,6 +48,7 @@ test("Streamable HTTP MCP end-to-end: instructions, notes, files, skills, resour
       "persona_instructions",
       "persona_list_files",
       "persona_load_skill",
+      "persona_memory_history",
       "persona_read_file",
       "persona_save_memory",
       "persona_search_files",
@@ -107,6 +108,24 @@ test("Streamable HTTP MCP end-to-end: instructions, notes, files, skills, resour
     );
     assert.equal(updated.status, "updated");
     assert.equal(updated.note.id, saved.note.id);
+    assert.equal(updated.note.revision, 2);
+
+    const history = parseToolJson(
+      await client.callTool({ name: "persona_memory_history", arguments: { key: "decision:db" } })
+    );
+    assert.deepEqual(
+      history.history.map((h) => h.text),
+      [
+        "Primary API uses PostgreSQL 17 with strict migrations.",
+        "Primary API uses PostgreSQL 18.",
+      ]
+    );
+    const staleWrite = await client.callTool({
+      name: "persona_save_memory",
+      arguments: { text: "Use MySQL.", key: "decision:db", expectedRevision: 1 },
+    });
+    assert.equal(staleWrite.isError, true);
+    assert.match(staleWrite.content[0].text, /Memory conflict/);
 
     // Files: write, read, search, delete with confirm guard
     parseToolJson(
