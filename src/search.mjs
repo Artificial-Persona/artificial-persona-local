@@ -4,10 +4,25 @@ const STOPWORDS = new Set([
   "this", "to", "was", "were", "with",
 ]);
 
-export function tokenize(text) {
-  const words = String(text ?? "")
+// Letters that NFD does not decompose into a base letter + combining mark.
+const FOLD_MAP = { æ: "ae", ø: "o", ß: "ss", đ: "d", ł: "l", þ: "th", œ: "oe" };
+
+/**
+ * Lowercases and folds diacritics so "São", "sao" and "SÃO" search alike,
+ * while keeping non-Latin scripts (Greek, Cyrillic, Hangul, …) intact.
+ */
+export function foldForSearch(text) {
+  return String(text ?? "")
     .toLowerCase()
-    .split(/[^a-z0-9]+/i)
+    .replace(/[æøßđłþœ]/g, (ch) => FOLD_MAP[ch])
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .normalize("NFC"); // recompose e.g. Hangul syllables NFD split into jamo
+}
+
+export function tokenize(text) {
+  const words = foldForSearch(text)
+    .split(/[^\p{L}\p{N}]+/u)
     .filter((w) => w.length >= 2);
   const filtered = words.filter((w) => !STOPWORDS.has(w));
   return filtered.length ? filtered : words;
@@ -18,7 +33,7 @@ export function tokenize(text) {
  * Rewards exact phrase matches, term coverage, and matches in high-signal fields.
  */
 export function rankByKeyword(items, query, extractFields) {
-  const cleanQuery = String(query ?? "").trim().toLowerCase();
+  const cleanQuery = foldForSearch(String(query ?? "").trim());
   if (!cleanQuery) {
     return items.map((item) => ({ item, score: 1, matchedTerms: [] }));
   }
@@ -31,8 +46,8 @@ export function rankByKeyword(items, query, extractFields) {
   const scored = [];
   for (const item of items) {
     const fields = extractFields(item);
-    const title = String(fields.title ?? "").toLowerCase();
-    const body = String(fields.body ?? "").toLowerCase();
+    const title = foldForSearch(fields.title ?? "");
+    const body = foldForSearch(fields.body ?? "");
     const combined = `${title}\n${body}`;
 
     let score = 0;
@@ -83,11 +98,12 @@ export function makeSnippet(text, query, maxChars = 220) {
   const source = String(text ?? "").replace(/\r\n?/g, "\n");
   if (source.length <= maxChars) return source.trim();
 
-  const lower = source.toLowerCase();
+  const lower = foldForSearch(source);
+  const foldedQuery = foldForSearch(query ?? "");
   const terms = tokenize(query);
   let pos = -1;
-  if (query && lower.includes(query.toLowerCase())) {
-    pos = lower.indexOf(query.toLowerCase());
+  if (foldedQuery && lower.includes(foldedQuery)) {
+    pos = lower.indexOf(foldedQuery);
   } else {
     for (const term of terms) {
       const idx = lower.indexOf(term);
