@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -14,6 +14,7 @@ import {
   loadConfig,
   removePersonaConfig,
   updatePersonaConfig,
+  withConfigLock,
 } from "./config.mjs";
 import {
   atomicWriteFile,
@@ -24,6 +25,9 @@ import {
   normalizeVirtualPath,
   resolveConfinedPath,
 } from "./fs-safe.mjs";
+import { diffLines } from "./diff.mjs";
+import { inertLine } from "./frame.mjs";
+import { touchLocks, withLock } from "./lock.mjs";
 import { makeSnippet, rankByKeyword } from "./search.mjs";
 
 export const MEMORY_FORMAT = "artificial-persona.memory.v1";
@@ -112,6 +116,26 @@ export class MemoryConflictError extends Error {
   }
 }
 
+/** memory.json is there but can't be read. Treating it as empty would let the next save replace every note. */
+export class MemoryUnreadableError extends Error {
+  constructor(file, cause) {
+    super(
+      `The saved notes can't be read, so nothing was changed. Repair ${file}, or move it away to start empty.`,
+      { cause }
+    );
+    this.name = "MemoryUnreadableError";
+    this.code = "MEMORY_UNREADABLE";
+  }
+}
+
+/** Errors about the whole store. Importing or pulling must stop at them, not count them as one skipped note. */
+export function isStoreError(err) {
+  return err?.code === "MEMORY_UNREADABLE" || err?.code === "STORE_BUSY";
+}
+
+const MAX_PROPOSALS = 50;
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
 const DEFAULT_AGENTS_MD = (displayName) => `# ${displayName}
 
 Add standing instructions for this persona here. Every connected AI app reads this file when connecting to this persona.
@@ -148,6 +172,30 @@ export function parseSkillFrontmatter(markdown) {
   };
 }
 
+function checkInstructions(markdown) {
+  if (typeof markdown !== "string") throw new Error("markdown must be a string.");
+  if (Buffer.byteLength(markdown, "utf8") > MAX_FILE_BYTES) {
+    throw new Error("AGENTS.md exceeds the 5 MiB limit.");
+  }
+  return markdown.replace(/\r\n?/g, "\n");
+}
+
+function checkSkill({ name, markdown } = {}) {
+  const clean = normalizeSkillName(name);
+  if (!clean) throw new Error(`Invalid skill name "${name}".`);
+  if (typeof markdown !== "string" || !markdown.trim()) {
+    throw new Error("Skill markdown is required.");
+  }
+  if (Buffer.byteLength(markdown, "utf8") > MAX_FILE_BYTES) {
+    throw new Error("Skill markdown exceeds 5 MiB limit.");
+  }
+  const meta = parseSkillFrontmatter(markdown);
+  if (!meta.name || !meta.description) {
+    throw new Error("SKILL.md must include YAML frontmatter with both name and description.");
+  }
+  return { name: clean, markdown: markdown.replace(/\r\n?/g, "\n"), meta };
+}
+
 export class LocalPersonaStore {
   constructor(dataDir) {
     this.dataDir = path.resolve(dataDir);
@@ -181,9 +229,20 @@ export class LocalPersonaStore {
     return path.join(this.personaDir(slug), "memory.json");
   }
 
+  /** Runs a change to a persona's files while no other ap-local process can change them. */
+  locked(slug, fn) {
+    this.personaDir(slug); // Refuses an invalid slug before it becomes a file name.
+    return withLock(this.dataDir, `persona-${slug}`, fn);
+  }
+
   ensureStarterPersonas() {
-    const cfg = loadConfig(this.dataDir);
-    if (Object.keys(cfg.personas).length > 0) return;
+    if (Object.keys(loadConfig(this.dataDir).personas).length > 0) return;
+    // Several apps may start their own process at the same moment on the first run.
+    withConfigLock(this.dataDir, () => this._createStarterPersonas());
+  }
+
+  _createStarterPersonas() {
+    if (Object.keys(loadConfig(this.dataDir).personas).length > 0) return;
     this.createPersona({
       slug: "work",
       displayName: "Work",
@@ -236,7 +295,11 @@ export class LocalPersonaStore {
     return persona;
   }
 
-  createPersona({ slug, displayName, tagline = "", agentsMd } = {}) {
+  createPersona(input = {}) {
+    return withConfigLock(this.dataDir, () => this._createPersona(input));
+  }
+
+  _createPersona({ slug, displayName, tagline = "", agentsMd }) {
     const cleanSlug = String(slug ?? "").trim().toLowerCase();
     if (!isValidSlug(cleanSlug)) {
       throw new Error(
@@ -288,9 +351,10 @@ export class LocalPersonaStore {
 
   deletePersona(slug) {
     this.requirePersona(slug);
-    const dir = this.personaDir(slug);
-    rmSync(dir, { recursive: true, force: true });
-    removePersonaConfig(this.dataDir, slug);
+    this.locked(slug, () => {
+      rmSync(this.personaDir(slug), { recursive: true, force: true });
+      removePersonaConfig(this.dataDir, slug);
+    });
     return { deleted: slug };
   }
 
@@ -305,12 +369,8 @@ export class LocalPersonaStore {
 
   writeInstructions(slug, markdown) {
     this.requirePersona(slug);
-    if (typeof markdown !== "string") throw new Error("markdown must be a string.");
-    if (Buffer.byteLength(markdown, "utf8") > MAX_FILE_BYTES) {
-      throw new Error("AGENTS.md exceeds the 5 MiB limit.");
-    }
-    const normalized = markdown.replace(/\r\n?/g, "\n");
-    atomicWriteFile(this.agentsPath(slug), normalized);
+    const normalized = checkInstructions(markdown);
+    this.locked(slug, () => atomicWriteFile(this.agentsPath(slug), normalized));
     return { path: "/AGENTS.md", bytes: Buffer.byteLength(normalized, "utf8") };
   }
 
@@ -320,21 +380,24 @@ export class LocalPersonaStore {
     this.requirePersona(slug);
     const file = this.memoryPath(slug);
     if (!existsSync(file)) return [];
+    let parsed;
     try {
-      const parsed = JSON.parse(readFileSync(file, "utf8"));
-      if (!Array.isArray(parsed?.notes)) return [];
-      // Legacy notes predate provenance: they are revision 1 with no history.
-      return parsed.notes.map((n) => ({
-        ...n,
-        revision: noteRevision(n),
-        history: sanitizeNoteHistory(n?.history),
-      }));
-    } catch {
-      return [];
+      parsed = JSON.parse(readFileSync(file, "utf8"));
+    } catch (err) {
+      throw new MemoryUnreadableError(file, err);
     }
+    if (!Array.isArray(parsed?.notes)) throw new MemoryUnreadableError(file);
+    // Legacy notes predate provenance: they are revision 1 with no history.
+    return parsed.notes.map((n) => ({
+      ...n,
+      revision: noteRevision(n),
+      history: sanitizeNoteHistory(n?.history),
+    }));
   }
 
+  /** Only inside locked(), together with the read it is based on. */
   _writeMemoryFile(slug, notes) {
+    touchLocks();
     atomicWriteFile(
       this.memoryPath(slug),
       JSON.stringify({ format: MEMORY_FORMAT, notes }, null, 2) + "\n"
@@ -375,7 +438,12 @@ export class LocalPersonaStore {
     return ranked.slice(0, max).map((r) => r.item);
   }
 
-  saveNote(
+  saveNote(slug, note = {}) {
+    this.requirePersona(slug);
+    return this.locked(slug, () => this._saveNote(slug, note));
+  }
+
+  _saveNote(
     slug,
     {
       text,
@@ -532,8 +600,12 @@ export class LocalPersonaStore {
     };
   }
 
-  forgetNote(slug, { id = null, key = null } = {}) {
+  forgetNote(slug, target = {}) {
     this.requirePersona(slug);
+    return this.locked(slug, () => this._forgetNote(slug, target));
+  }
+
+  _forgetNote(slug, { id = null, key = null }) {
     if (!id && !key) throw new Error("Provide either id or key to forget a note.");
     const notes = this._readMemoryFile(slug);
     const idx = notes.findIndex(
@@ -568,7 +640,7 @@ export class LocalPersonaStore {
       const date = new Date(n.updatedAt || n.createdAt || Date.now()).toISOString().slice(0, 10);
       const tag = [n.pinned ? "[pinned]" : "", n.kind, n.topic].filter(Boolean).join(" · ");
       const keyPart = n.key ? `key ${n.key}, ` : "";
-      const line = `- ${tag}: ${n.text.replace(/\s+/g, " ")} (${keyPart}id ${n.id}, ${date})`;
+      const line = inertLine(`- ${tag}: ${n.text} (${keyPart}id ${n.id}, ${date})`);
       if (used + line.length > maxChars && lines.length > 0) break;
       lines.push(line);
       used += line.length + 1;
@@ -873,22 +945,11 @@ export class LocalPersonaStore {
     };
   }
 
-  writeSkill(slug, { name, markdown } = {}) {
+  writeSkill(slug, input = {}) {
     this.requirePersona(slug);
-    const clean = normalizeSkillName(name);
-    if (!clean) throw new Error(`Invalid skill name "${name}".`);
-    if (typeof markdown !== "string" || !markdown.trim()) {
-      throw new Error("Skill markdown is required.");
-    }
-    if (Buffer.byteLength(markdown, "utf8") > MAX_FILE_BYTES) {
-      throw new Error("Skill markdown exceeds 5 MiB limit.");
-    }
-    const meta = parseSkillFrontmatter(markdown);
-    if (!meta.name || !meta.description) {
-      throw new Error("SKILL.md must include YAML frontmatter with both name and description.");
-    }
+    const { name: clean, markdown, meta } = checkSkill(input);
     const { fullPath } = resolveConfinedPath(this.skillsDir(slug), `/${clean}/SKILL.md`);
-    atomicWriteFile(fullPath, markdown.replace(/\r\n?/g, "\n"));
+    this.locked(slug, () => atomicWriteFile(fullPath, markdown));
     return {
       name: clean,
       title: meta.name,
@@ -907,12 +968,116 @@ export class LocalPersonaStore {
     return { deleted: clean };
   }
 
+  // ---------- Changes that wait for the owner (personas/<slug>/proposals.json) ----------
+
+  proposalsPath(slug) {
+    return path.join(this.personaDir(slug), "proposals.json");
+  }
+
+  _readProposals(slug) {
+    const file = this.proposalsPath(slug);
+    if (!existsSync(file)) return [];
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      return Array.isArray(parsed?.proposals) ? parsed.proposals : [];
+    } catch {
+      return []; // Only requests are lost, and an app can make them again.
+    }
+  }
+
+  _writeProposals(slug, proposals) {
+    if (proposals.length === 0) rmSync(this.proposalsPath(slug), { force: true });
+    else atomicWriteFile(this.proposalsPath(slug), JSON.stringify({ proposals }, null, 2) + "\n", 0o600);
+  }
+
+  /** What a proposal would replace, as it is now; empty for a skill that doesn't exist yet. */
+  _proposalTarget(slug, { type, name }) {
+    if (type === "instructions") return this.readInstructions(slug);
+    const { fullPath } = resolveConfinedPath(this.skillsDir(slug), `/${name}/SKILL.md`);
+    return existsSync(fullPath) ? readFileSync(fullPath, "utf8").replace(/\r\n?/g, "\n") : "";
+  }
+
+  _propose(slug, { type, name = null, markdown }) {
+    const label = type === "instructions" ? "AGENTS.md" : `Skill "${name}"`;
+    return this.locked(slug, () => {
+      const current = this._proposalTarget(slug, { type, name });
+      if (current === markdown) return { status: "unchanged", message: `${label} already has this content.` };
+      const others = this._readProposals(slug).filter((p) => p.type !== type || p.name !== name);
+      if (others.length >= MAX_PROPOSALS) {
+        throw new Error("Too many changes are waiting for the owner. They have to approve or reject some first.");
+      }
+      // A new id for every version, so the owner never approves a text that was swapped after they read it.
+      const proposal = { id: randomUUID(), type, name, markdown, baseSha256: sha256(current), createdAt: Date.now() };
+      this._writeProposals(slug, [...others, proposal]);
+      return {
+        status: "waiting_for_owner",
+        proposalId: proposal.id,
+        message:
+          `${label} is not changed yet: every app connected to this persona follows it, so the owner has to approve. ` +
+          `Ask them to open the local dashboard, or to run "ap-local proposals ${slug}".`,
+      };
+    });
+  }
+
+  proposeInstructions(slug, markdown) {
+    this.requirePersona(slug);
+    return this._propose(slug, { type: "instructions", markdown: checkInstructions(markdown) });
+  }
+
+  proposeSkill(slug, input = {}) {
+    this.requirePersona(slug);
+    const { name, markdown } = checkSkill(input);
+    return this._propose(slug, { type: "skill", name, markdown });
+  }
+
+  listProposals(slug) {
+    this.requirePersona(slug);
+    return this._readProposals(slug).map((p) => {
+      const current = this._proposalTarget(slug, p);
+      return {
+        id: p.id,
+        type: p.type,
+        name: p.name,
+        title: p.type === "instructions" ? "AGENTS.md" : `Skill ${p.name}`,
+        createdAt: p.createdAt,
+        outdated: sha256(current) !== p.baseSha256,
+        diff: diffLines(current, p.markdown),
+      };
+    });
+  }
+
+  decideProposal(slug, id, approve) {
+    this.requirePersona(slug);
+    return this.locked(slug, () => {
+      const proposals = this._readProposals(slug);
+      const proposal = proposals.find((p) => p.id === id);
+      if (!proposal) throw new Error("Proposal not found. It was decided already, or the app replaced it with a newer one.");
+      if (approve) {
+        if (sha256(this._proposalTarget(slug, proposal)) !== proposal.baseSha256) {
+          throw new Error("Invalid by now: the file changed after this was proposed. Reject it and ask the app to propose it again.");
+        }
+        if (proposal.type === "instructions") this.writeInstructions(slug, proposal.markdown);
+        else this.writeSkill(slug, { name: proposal.name, markdown: proposal.markdown });
+      }
+      this._writeProposals(slug, proposals.filter((p) => p !== proposal));
+      return { status: approve ? "approved" : "rejected", type: proposal.type, name: proposal.name };
+    });
+  }
+
   // ---------- Status summary ----------
 
   getPersonaStatus(slug) {
     const persona = this.requirePersona(slug);
     const instructions = this.readInstructions(slug);
-    const notes = this.listNotes(slug);
+    // One damaged memory.json must not take the persona list and the dashboard down with it.
+    let notesCount = null;
+    let notesError = null;
+    try {
+      notesCount = this.listNotes(slug).length;
+    } catch (err) {
+      if (!isStoreError(err)) throw err;
+      notesError = err.message;
+    }
     const skills = this.listSkills(slug);
     const files = this.listFiles(slug, { folder: "/", maxDepth: 8, limit: 500 }).entries.filter(
       (e) => e.kind === "file"
@@ -927,7 +1092,9 @@ export class LocalPersonaStore {
       displayName: persona.displayName,
       tagline: persona.tagline,
       instructionsChars: instructions.length,
-      notesCount: notes.length,
+      notesCount,
+      ...(notesError ? { notesError } : {}),
+      proposalsCount: this._readProposals(slug).length,
       skillsCount: skills.length,
       filesCount: files.length,
       totalBytes,

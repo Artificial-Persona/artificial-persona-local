@@ -10,6 +10,7 @@ import {
   rotatePersonaToken,
   verifyPersonaToken,
   verifyUiToken,
+  VERSION,
 } from "./config.mjs";
 import { isValidSlug } from "./fs-safe.mjs";
 import { createPersonaMcpServer } from "./mcp.mjs";
@@ -129,7 +130,7 @@ function buildClientSnippets(baseUrl, slug, token) {
 
 export function createLocalHttpServer(
   store,
-  { host = DEFAULT_HOST, port = DEFAULT_PORT, requireAuth = true, readOnlyMcp = false } = {}
+  { host = DEFAULT_HOST, port = DEFAULT_PORT, requireAuth = true, readOnlyMcp = false, allowInstructionWrites = false } = {}
 ) {
   const dataDir = store.dataDir;
 
@@ -168,7 +169,7 @@ export function createLocalHttpServer(
         return sendJson(res, 200, {
           ok: true,
           service: "artificial-persona-local",
-          version: "0.2.0",
+          version: VERSION,
         });
       }
 
@@ -198,7 +199,7 @@ export function createLocalHttpServer(
           return sendJson(res, 405, { error: "Method not allowed." });
         }
 
-        const mcpServer = createPersonaMcpServer(store, slug, { readOnly: readOnlyMcp });
+        const mcpServer = createPersonaMcpServer(store, slug, { readOnly: readOnlyMcp, allowInstructionWrites });
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: undefined,
           enableJsonResponse: true,
@@ -297,6 +298,15 @@ export function createLocalHttpServer(
           if (sub === "instructions" && req.method === "PUT") {
             const body = await readJsonBody(req);
             return sendJson(res, 200, store.writeInstructions(slug, body.markdown));
+          }
+
+          if (sub === "proposals" && req.method === "GET") {
+            return sendJson(res, 200, { proposals: store.listProposals(slug) });
+          }
+          const decideMatch = /^proposals\/([^/]+)\/(approve|reject)$/.exec(sub);
+          if (decideMatch && req.method === "POST") {
+            const id = decodeURIComponent(decideMatch[1]);
+            return sendJson(res, 200, store.decideProposal(slug, id, decideMatch[2] === "approve"));
           }
 
           if (sub === "notes" && req.method === "GET") {

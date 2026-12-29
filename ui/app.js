@@ -6,6 +6,7 @@ const state = {
   tokenRevealed: false,
   activeSkill: null,
   activeFile: null,
+  savedInstructions: "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -91,13 +92,83 @@ async function selectPersona(slug) {
   $("persona-title").textContent = p ? p.displayName : slug;
   const stats = p?.stats;
   $("persona-meta").textContent = stats
-    ? `${slug} · ${stats.notesCount} notes · ${stats.skillsCount} skills · ${stats.filesCount} files`
+    ? `${slug} · ${stats.notesError ? "notes can’t be read" : `${stats.notesCount} notes`} · ${stats.skillsCount} skills · ${stats.filesCount} files`
     : slug;
 
   $("btn-export-zip").href = `/api/personas/${encodeURIComponent(slug)}/export.zip`;
   $("btn-export-memory").href = `/api/personas/${encodeURIComponent(slug)}/memory.json`;
 
+  await loadProposals().catch((err) => showToast(err.message, true));
   await refreshActiveTab();
+}
+
+async function loadProposals() {
+  const slug = state.activeSlug;
+  $("proposals").classList.add("hidden");
+  const { proposals } = await api(`/api/personas/${encodeURIComponent(slug)}/proposals`);
+  if (slug !== state.activeSlug) return;
+  const list = $("proposals-list");
+  list.replaceChildren(...proposals.map((p) => proposalCard(slug, p)));
+  $("proposals").classList.toggle("hidden", proposals.length === 0);
+}
+
+function proposalCard(slug, p) {
+  const card = document.createElement("div");
+  card.className = "stack";
+
+  const title = document.createElement("strong");
+  title.textContent = p.title;
+  const diff = document.createElement("pre");
+  diff.className = "snippet diff";
+  diff.tabIndex = 0;
+  diff.setAttribute("aria-label", `Proposed change to ${p.title}`);
+  for (const line of p.diff) {
+    const row = document.createElement("span");
+    if (line.op === "+") row.className = "diff-add";
+    if (line.op === "-") row.className = "diff-del";
+    row.textContent = `${line.op} ${line.text}\n`;
+    diff.appendChild(row);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "row-actions";
+  const button = (label, className, decision) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = className;
+    btn.textContent = label;
+    btn.addEventListener("click", () => decide(slug, p, decision).catch((err) => showToast(err.message, true)));
+    return btn;
+  };
+  if (!p.outdated) actions.append(button("Approve", "btn btn-primary btn-sm", "approve"));
+  actions.append(button("Reject", "btn btn-sm", "reject"));
+  if (p.outdated) {
+    const note = document.createElement("span");
+    note.className = "muted small";
+    note.textContent = "The file changed after this was proposed. Reject it and ask the app to propose it again.";
+    actions.append(note);
+  }
+
+  card.append(title, diff, actions);
+  return card;
+}
+
+async function decide(slug, proposal, decision) {
+  const isInstructions = proposal.type === "instructions";
+  if (decision === "approve" && isInstructions && $("agents-editor").value !== state.savedInstructions) {
+    throw new Error("Save your own edit of AGENTS.md first, or reload the page to drop it.");
+  }
+  try {
+    await api(`/api/personas/${encodeURIComponent(slug)}/proposals/${encodeURIComponent(proposal.id)}/${decision}`, {
+      method: "POST",
+    });
+    showToast(`${proposal.title}: ${decision === "approve" ? "approved" : "rejected"}.`);
+  } finally {
+    await loadProposals();
+  }
+  if (decision !== "approve") return;
+  if (isInstructions) await loadInstructions();
+  else if (state.activeTab === "skills") await loadSkills();
 }
 
 async function refreshActiveTab() {
@@ -112,6 +183,7 @@ async function refreshActiveTab() {
 async function loadInstructions() {
   const { markdown } = await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/instructions`);
   $("agents-editor").value = markdown || "";
+  state.savedInstructions = $("agents-editor").value;
   $("agents-chars").textContent = `${(markdown || "").length} chars`;
 }
 
@@ -122,8 +194,10 @@ async function saveInstructions() {
     method: "PUT",
     body: JSON.stringify({ markdown }),
   });
+  state.savedInstructions = markdown;
   $("agents-chars").textContent = `${markdown.length} chars`;
   showToast("Saved AGENTS.md.");
+  await loadProposals();
 }
 
 async function loadNotes() {

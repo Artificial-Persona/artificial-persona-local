@@ -82,6 +82,8 @@ Everything is plain, readable, Git-friendly files inside `~/.artificial-persona-
 | `ap-local personas list` | List local personas and counts |
 | `ap-local personas create <slug> [--name NAME]` | Create a new isolated persona |
 | `ap-local personas rm <slug> --yes` | Delete a persona and its local folder |
+| `ap-local proposals <slug>` | Show changes to `AGENTS.md` and skills that wait for your approval |
+| `ap-local approve <slug> <id>` / `ap-local reject <slug> <id>` | Decide about one of them |
 | `ap-local token <slug> [--rotate]` | Print or rotate a persona's HTTP bearer token |
 | `ap-local link <slug> [--http] [--hooks] [--dry-run]` | Configure Claude Code, Cursor, and VS Code in the current project (add `--hooks` for Antigravity & Cursor lifecycle hooks) |
 | `ap-local hook <event> --persona <slug> [--format antigravity\|cursor\|claude]` | Run a local harness lifecycle hook (`session-start`, `pre-invocation`, `prompt-submit`, `stop`) using local instructions and notes |
@@ -110,6 +112,26 @@ between machines and personas. Note that `ap-local pull` still replaces
 keyed notes with the cloud copy (cloud notes carry no timestamps to compare);
 the superseded local revision is preserved in history, but the pull itself
 is not conflict-checked.
+
+Several apps can save to one persona at the same time. Each change to
+`memory.json` or `config.json` holds a short lock (in `.locks/`) from the read
+to the write, so no note is lost. If `memory.json` can't be read, for example
+after a manual edit, saving stops with an error and the file is left as it is.
+
+## Changes that wait for you
+
+`AGENTS.md` and skills steer every app connected to a persona. When an app wants
+to change one, the change waits until you approve it in the local dashboard or
+in a terminal:
+
+```sh
+ap-local proposals work        # show what would change
+ap-local approve work <id>     # or: ap-local reject work <id>
+```
+
+To let apps change them directly, start with `--allow-instruction-writes`
+(`ap-local start` or `ap-local mcp`). This covers the MCP tools. An app that may
+edit files or run commands on your computer can still change these files itself.
 
 ## Security defaults
 

@@ -6,6 +6,8 @@
  * token (`--token` or `AP_CLOUD_TOKEN`), keeping zero secrets stored in the project directory.
  */
 
+import { isStoreError } from "./store.mjs";
+
 function encodeSeg(s) {
   return encodeURIComponent(String(s));
 }
@@ -190,7 +192,8 @@ export async function pullPersonaFromCloud(
       store.writeInstructions(slug, content);
       instructionsPulled = true;
     }
-  } catch {
+  } catch (err) {
+    if (isStoreError(err)) throw err;
     // Persona may not have AGENTS.md yet.
   }
 
@@ -210,7 +213,8 @@ export async function pullPersonaFromCloud(
         skillsPulled += 1;
       }
     }
-  } catch {
+  } catch (err) {
+    if (isStoreError(err)) throw err;
     // Ignore if skills unavailable
   }
 
@@ -229,7 +233,8 @@ export async function pullPersonaFromCloud(
         notesPulled += 1;
       }
     }
-  } catch {
+  } catch (err) {
+    if (isStoreError(err)) throw err;
     // Ignore if memories unavailable
   }
 

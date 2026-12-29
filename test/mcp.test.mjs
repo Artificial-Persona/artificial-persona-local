@@ -60,13 +60,17 @@ test("Streamable HTTP MCP end-to-end: instructions, notes, files, skills, resour
       "persona_write_skill",
     ]);
 
-    // Update instructions
-    parseToolJson(
+    // Update instructions: nothing changes until the owner approves
+    const before = store.readInstructions("work");
+    const proposed = parseToolJson(
       await client.callTool({
         name: "persona_write_instructions",
         arguments: { markdown: "# Work Rules\nAlways write unit tests." },
       })
     );
+    assert.equal(proposed.status, "waiting_for_owner");
+    assert.equal(store.readInstructions("work"), before);
+    store.decideProposal("work", proposed.proposalId, true);
     const instr = parseToolJson(await client.callTool({ name: "persona_instructions", arguments: {} }));
     assert.match(instr.text, /Always write unit tests/);
 
@@ -151,8 +155,8 @@ test("Streamable HTTP MCP end-to-end: instructions, notes, files, skills, resour
     });
     assert.equal(badDelete.isError, true);
 
-    // Skills: write, search, load
-    parseToolJson(
+    // Skills: write (waits for the owner as well), search, load
+    const proposedSkill = parseToolJson(
       await client.callTool({
         name: "persona_write_skill",
         arguments: {
@@ -161,6 +165,7 @@ test("Streamable HTTP MCP end-to-end: instructions, notes, files, skills, resour
         },
       })
     );
+    store.decideProposal("work", proposedSkill.proposalId, true);
     const skills = parseToolJson(
       await client.callTool({ name: "persona_search_skills", arguments: { query: "release" } })
     );

@@ -442,6 +442,36 @@ input:focus, select:focus, textarea:focus {
   word-break: break-all;
 }
 
+.proposals {
+  margin: 16px 24px 0;
+  flex-shrink: 0;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.proposals h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.proposals p {
+  margin: 2px 0 0;
+}
+
+.snippet.diff {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-add {
+  background: rgba(80, 200, 120, 0.18);
+}
+
+.diff-del {
+  background: rgba(229, 83, 83, 0.18);
+}
+
 .snippets-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

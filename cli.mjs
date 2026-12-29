@@ -69,10 +69,16 @@ Usage:
     --data-dir <path>                      Data directory (default: ~/.artificial-persona-local)
     --read-only                            Expose read-only MCP tools only
     --no-auth                              Disable bearer token check (localhost only)
+    --allow-instruction-writes             Let apps change AGENTS.md and skills without your approval
 
   ap-local mcp --persona <slug>            Serve one persona over stdio MCP
     --data-dir <path>                      Data directory
     --read-only                            Expose read-only MCP tools only
+    --allow-instruction-writes             Let this app change AGENTS.md and skills without your approval
+
+  ap-local proposals <slug>                Show changes to AGENTS.md and skills that apps asked for
+  ap-local approve <slug> <id>             Apply one of them
+  ap-local reject <slug> <id>              Discard one of them
 
   ap-local personas list                   List local personas
   ap-local personas create <slug>          Create a persona (--name, --tagline)
@@ -133,7 +139,13 @@ async function main() {
         );
       }
 
-      const server = createLocalHttpServer(store, { host, port, requireAuth, readOnlyMcp });
+      const server = createLocalHttpServer(store, {
+        host,
+        port,
+        requireAuth,
+        readOnlyMcp,
+        allowInstructionWrites: flags["allow-instruction-writes"] === true,
+      });
       await new Promise((resolve, reject) => {
         server.once("error", reject);
         server.listen(port, host, resolve);
@@ -165,7 +177,10 @@ async function main() {
       const slug = typeof flags.persona === "string" ? flags.persona : positional[1];
       if (!slug) throw new Error('Specify a persona: "ap-local mcp --persona <slug>".');
       const readOnly = flags["read-only"] === true;
-      const mcpServer = createPersonaMcpServer(store, slug, { readOnly });
+      const mcpServer = createPersonaMcpServer(store, slug, {
+        readOnly,
+        allowInstructionWrites: flags["allow-instruction-writes"] === true,
+      });
       const transport = new StdioServerTransport();
       await mcpServer.connect(transport);
       return;
@@ -182,7 +197,7 @@ async function main() {
         for (const p of list) {
           const s = p.stats;
           console.log(
-            `${p.slug.padEnd(18)} ${p.displayName.padEnd(20)} notes:${s?.notesCount ?? 0} skills:${s?.skillsCount ?? 0} files:${s?.filesCount ?? 0}`
+            `${p.slug.padEnd(18)} ${p.displayName.padEnd(20)} notes:${s?.notesError ? "unreadable" : (s?.notesCount ?? 0)} skills:${s?.skillsCount ?? 0} files:${s?.filesCount ?? 0}`
           );
         }
         return;
@@ -209,6 +224,30 @@ async function main() {
         return;
       }
       throw new Error(`Unknown personas subcommand "${sub}".`);
+    }
+
+    case "proposals": {
+      const slug = positional[1];
+      if (!slug) throw new Error("Usage: ap-local proposals <slug>");
+      const proposals = store.listProposals(slug);
+      if (proposals.length === 0) console.log("Nothing is waiting for your approval.");
+      for (const p of proposals) {
+        console.log(`${p.title}  (${new Date(p.createdAt).toLocaleString()})`);
+        if (p.outdated) console.log("The file changed after this was proposed, so it can only be rejected.");
+        // An app wrote this text: control characters in it must not redraw the terminal.
+        for (const l of p.diff) console.log(`${l.op} ${l.text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "\uFFFD")}`);
+        console.log(`\n  ap-local approve ${slug} ${p.id}\n  ap-local reject ${slug} ${p.id}\n`);
+      }
+      return;
+    }
+
+    case "approve":
+    case "reject": {
+      const [, slug, id] = positional;
+      if (!slug || !id) throw new Error(`Usage: ap-local ${command} <slug> <id>`);
+      const res = store.decideProposal(slug, id, command === "approve");
+      console.log(`${res.type === "instructions" ? "AGENTS.md" : `Skill "${res.name}"`}: ${res.status}.`);
+      return;
     }
 
     case "token": {
