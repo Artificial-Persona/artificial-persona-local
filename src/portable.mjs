@@ -43,7 +43,7 @@ export function exportPersonaZip(store, slug) {
   collectDir(store.skillsDir(slug), `personas/${slug}/files/skills`, files);
   collectDir(store.filesDir(slug), `personas/${slug}/files`, files);
 
-  const notes = store.listNotes(slug);
+  const notes = store.listNotes(slug, { includeHistory: true });
   const memoryPayload = {
     format: MEMORY_FORMAT,
     notes,
@@ -75,13 +75,19 @@ export function exportMemoryJson(store, slug) {
   store.requirePersona(slug);
   return {
     format: MEMORY_FORMAT,
-    notes: store.listNotes(slug),
+    notes: store.listNotes(slug, { includeHistory: true }),
   };
 }
 
 /**
  * Imports notes from an artificial-persona.memory.v1 payload into a persona.
  * Deduplicates by key or exact text and skips obvious secrets.
+ *
+ * Conflict rule: a keyed note whose text differs from the existing note is
+ * only applied when the imported copy is provably newer (updatedAt greater
+ * than the existing note's). A stale or undated copy is reported as a
+ * conflict and never silently overwrites newer memory. Applied updates
+ * preserve the superseded revision in the note's history.
  */
 export function importMemoryJson(store, slug, payload) {
   store.requirePersona(slug);
@@ -92,11 +98,13 @@ export function importMemoryJson(store, slug, payload) {
       : null;
   if (!notes) throw new Error("Expected a JSON object with a notes array.");
 
-  const existing = store.listNotes(slug);
+  const existing = store.listNotes(slug, { includeExpired: true });
   const existingTexts = new Set(existing.map((n) => n.text.trim()));
+  const existingByKey = new Map(existing.filter((n) => n.key).map((n) => [n.key, n]));
   let imported = 0;
   let updated = 0;
   let skipped = 0;
+  const conflictDetails = [];
 
   for (const item of notes) {
     const text = String(item?.text ?? "").trim();
@@ -104,10 +112,34 @@ export function importMemoryJson(store, slug, payload) {
       skipped++;
       continue;
     }
-    const key = typeof item?.key === "string" && item.key.trim() ? item.key.trim() : null;
+    const key =
+      typeof item?.key === "string" && item.key.trim() ? item.key.trim().toLowerCase() : null;
     if (!key && existingTexts.has(text)) {
       skipped++;
       continue;
+    }
+    const current = key ? existingByKey.get(key) : null;
+    const importedTopic = String(item?.topic || "general").trim().slice(0, 64) || "general";
+    const importedExpiresAt = Number(item?.expiresAt) > 0 ? Number(item.expiresAt) : null;
+    const differs =
+      current &&
+      (current.text.trim() !== text ||
+        (item?.kind && current.kind !== item.kind) ||
+        current.topic !== importedTopic ||
+        (Number(current.expiresAt) > 0 ? Number(current.expiresAt) : null) !== importedExpiresAt ||
+        Boolean(current.pinned) !== Boolean(item?.pinned));
+    if (differs) {
+      const importedUpdatedAt = Number(item?.updatedAt) || null;
+      if (!importedUpdatedAt || importedUpdatedAt <= (Number(current.updatedAt) || 0)) {
+        conflictDetails.push({
+          key,
+          existingRevision: current.revision ?? 1,
+          existingUpdatedAt: Number(current.updatedAt) || null,
+          importedUpdatedAt,
+          reason: "imported copy is not newer than existing note; not overwritten",
+        });
+        continue;
+      }
     }
     try {
       const res = store.saveNote(slug, {
@@ -116,17 +148,24 @@ export function importMemoryJson(store, slug, payload) {
         key,
         topic: item?.topic || "general",
         pinned: Boolean(item?.pinned),
-        source: "import",
+        source: typeof item?.source === "string" && item.source ? item.source : "import",
+        history: Array.isArray(item?.history) ? item.history : null,
+        revision: Number.isInteger(item?.revision) ? item.revision : null,
+        createdAt: Number(item?.createdAt) || null,
+        updatedAt: Number(item?.updatedAt) || null,
+        expiresAt: item?.expiresAt ?? null,
       });
       if (res.status === "updated") updated++;
+      else if (res.status === "unchanged") skipped++;
       else imported++;
+      if (key) existingByKey.set(key, res.note);
       existingTexts.add(text);
     } catch {
       skipped++;
     }
   }
 
-  return { imported, updated, skipped };
+  return { imported, updated, skipped, conflicts: conflictDetails.length, conflictDetails };
 }
 
 /**
@@ -147,7 +186,7 @@ export function importPersonaZip(store, targetSlug, zipBytes) {
   let filesImported = 0;
   let skillsImported = 0;
   let instructionsImported = false;
-  let memoryResult = { imported: 0, updated: 0, skipped: 0 };
+  let memoryResult = { imported: 0, updated: 0, skipped: 0, conflicts: 0, conflictDetails: [] };
 
   for (const rawName of names) {
     const bytes = unpacked[rawName];

@@ -300,13 +300,16 @@ async function main() {
         if (!store.exists(slug)) store.createPersona({ slug, displayName: slug });
         const res = importMemoryJson(store, slug, JSON.parse(raw.toString("utf8")));
         console.log(
-          `Imported into "${slug}": ${res.imported} added, ${res.updated} updated, ${res.skipped} skipped.`
+          `Imported into "${slug}": ${res.imported} added, ${res.updated} updated, ${res.skipped} skipped, ${res.conflicts} conflict(s) not overwritten.`
         );
+        for (const c of res.conflictDetails) {
+          console.log(`  conflict ${c.key}: existing revision ${c.existingRevision} kept (${c.reason}).`);
+        }
         return;
       }
       const res = importPersonaZip(store, slug, raw);
       console.log(
-        `Imported archive into "${slug}": instructions=${res.instructionsImported}, skills=${res.skillsImported}, files=${res.filesImported}, notes=${res.memory.imported + res.memory.updated}.`
+        `Imported archive into "${slug}": instructions=${res.instructionsImported}, skills=${res.skillsImported}, files=${res.filesImported}, notes=${res.memory.imported + res.memory.updated}, conflicts=${res.memory.conflicts} not overwritten.`
       );
       return;
     }

@@ -69,10 +69,12 @@ test("portable ZIP and memory.json export/import round-trip without leaking toke
     assert.match(store.readFile("migrated", { path: "/specs/api.md" }).content, /GET \/health/);
     assert.equal(store.listNotes("migrated").length, 1);
 
-    // Re-importing same memory JSON updates cleanly without duplicates
+    // Re-importing same memory JSON is idempotent: no duplicates, no
+    // revision churn, and no conflict (identical text is not a conflict).
     const dupRes = importMemoryJson(store, "migrated", mem);
     assert.equal(dupRes.imported, 0);
-    assert.equal(dupRes.updated, 1);
+    assert.equal(dupRes.updated, 0);
+    assert.equal(dupRes.conflicts, 0);
     assert.equal(store.listNotes("migrated").length, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });

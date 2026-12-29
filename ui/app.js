@@ -395,7 +395,9 @@ $("input-import-memory").addEventListener("change", async (e) => {
       method: "POST",
       body: JSON.stringify(parsed),
     });
-    showToast(`Imported: ${res.imported} added, ${res.updated} updated, ${res.skipped} skipped.`);
+    showToast(
+      `Imported: ${res.imported} added, ${res.updated} updated, ${res.skipped} skipped, ${res.conflicts ?? 0} conflict(s) not overwritten.`
+    );
     await loadNotes();
   } catch (err) {
     showToast(err.message, true);
