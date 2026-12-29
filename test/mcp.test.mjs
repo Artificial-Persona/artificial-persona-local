@@ -109,6 +109,7 @@ test("Streamable HTTP MCP end-to-end: instructions, notes, files, skills, resour
     assert.equal(updated.status, "updated");
     assert.equal(updated.note.id, saved.note.id);
     assert.equal(updated.note.revision, 2);
+    assert.equal("history" in updated.note, false);
 
     const history = parseToolJson(
       await client.callTool({ name: "persona_memory_history", arguments: { key: "decision:db" } })

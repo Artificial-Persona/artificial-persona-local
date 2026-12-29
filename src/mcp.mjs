@@ -365,19 +365,22 @@ export function createPersonaMcpServer(store, slug, { readOnly = false } = {}) {
             }),
           });
 
-        case "persona_save_memory":
-          return jsonText(
-            store.saveNote(slug, {
-              text: args.text,
-              kind: args.kind,
-              key: args.key,
-              topic: args.topic,
-              pinned: args.pinned,
-              ttlDays: args.ttlDays,
-              expectedRevision: args.expectedRevision,
-              source: "agent",
-            })
-          );
+        case "persona_save_memory": {
+          const saved = store.saveNote(slug, {
+            text: args.text,
+            kind: args.kind,
+            key: args.key,
+            topic: args.topic,
+            pinned: args.pinned,
+            ttlDays: args.ttlDays,
+            expectedRevision: args.expectedRevision,
+            source: "agent",
+          });
+          // Keep save responses lean like list/search: history is available
+          // explicitly via persona_memory_history.
+          const { history: _history, ...note } = saved.note;
+          return jsonText({ ...saved, note });
+        }
 
         case "persona_memory_history":
           return jsonText(store.getNoteHistory(slug, { id: args.id, key: args.key }));

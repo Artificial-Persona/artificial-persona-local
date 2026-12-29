@@ -426,7 +426,11 @@ export class LocalPersonaStore {
     ) {
       throw new Error("expectedRevision must be a non-negative integer (0 means create-only).");
     }
-    const now = Number(updatedAt) > 0 ? Number(updatedAt) : Date.now();
+    // Imported timestamps describe the note, never the local clock: expiry
+    // filtering must use real time or a future-dated import would delete
+    // every note due to expire before that date.
+    const now = Date.now();
+    const noteTimestamp = Number(updatedAt) > 0 ? Number(updatedAt) : now;
     const expiresAt =
       importedExpiresAt !== undefined
         ? Number(importedExpiresAt) > 0
@@ -477,7 +481,7 @@ export class LocalPersonaStore {
         // Provenance is append-only: the superseded revision is preserved,
         // never silently overwritten. Imported history is merged, not trusted blindly.
         history: mergeHistory(prev.history || [], importedHistory || [], [snapshotNote(prev)]),
-        updatedAt: now,
+        updatedAt: noteTimestamp,
         expiresAt,
       };
       notes[existingIdx] = updated;
@@ -503,8 +507,8 @@ export class LocalPersonaStore {
       source: String(source || "agent").slice(0, 64),
       revision: importedRevision || 1,
       history: importedHistory || [],
-      createdAt: Number(createdAt) > 0 ? Number(createdAt) : now,
-      updatedAt: now,
+      createdAt: Number(createdAt) > 0 ? Number(createdAt) : noteTimestamp,
+      updatedAt: noteTimestamp,
       expiresAt,
     };
     notes.push(created);

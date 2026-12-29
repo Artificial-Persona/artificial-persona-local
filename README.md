@@ -93,7 +93,7 @@ Everything is plain, readable, Git-friendly files inside `~/.artificial-persona-
 
 ## Memory provenance and conflicts
 
-Keyed notes are never silently overwritten. Every update bumps the note's
+Keyed-note updates preserve provenance instead of silently discarding the prior revision. Every update bumps the note's
 `revision` and preserves the superseded revision (text, kind, topic, pinned,
 source, timestamps) in a capped `history` array (20 prior revisions) inside
 `memory.json`. Agents can read it with the `persona_memory_history` MCP tool
@@ -106,7 +106,10 @@ Imports follow the same rule: a keyed note from an export is applied only
 when it is provably newer (`updatedAt` greater than the existing note's);
 a stale or undated copy is reported as a conflict and left unapplied.
 Exports carry revision and history, so provenance survives a round-trip
-between machines and personas.
+between machines and personas. Note that `ap-local pull` still replaces
+keyed notes with the cloud copy (cloud notes carry no timestamps to compare);
+the superseded local revision is preserved in history, but the pull itself
+is not conflict-checked.
 
 ## Security defaults
 

@@ -119,10 +119,14 @@ export function importMemoryJson(store, slug, payload) {
       continue;
     }
     const current = key ? existingByKey.get(key) : null;
+    const importedTopic = String(item?.topic || "general").trim().slice(0, 64) || "general";
+    const importedExpiresAt = Number(item?.expiresAt) > 0 ? Number(item.expiresAt) : null;
     const differs =
       current &&
       (current.text.trim() !== text ||
         (item?.kind && current.kind !== item.kind) ||
+        current.topic !== importedTopic ||
+        (Number(current.expiresAt) > 0 ? Number(current.expiresAt) : null) !== importedExpiresAt ||
         Boolean(current.pinned) !== Boolean(item?.pinned));
     if (differs) {
       const importedUpdatedAt = Number(item?.updatedAt) || null;

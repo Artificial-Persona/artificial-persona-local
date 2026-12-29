@@ -219,3 +219,71 @@ test("stale import conflicts instead of clobbering; newer import applies and mer
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("future-dated import does not expire unrelated notes; topic/expiresAt differences conflict", () => {
+  const { dir, store } = makeStore();
+  try {
+    const base = Date.now();
+    // Note due to expire in an hour: still live on the real clock.
+    store.saveNote("work", {
+      text: "Expires soon but not yet.",
+      key: "fact:soon",
+      topic: "ops",
+      expiresAt: base + 3_600_000,
+    });
+    store.saveNote("work", {
+      text: "Current truth.",
+      key: "fact:truth",
+      topic: "ops",
+      updatedAt: base,
+      createdAt: base,
+    });
+
+    // A future-dated import must not use its updatedAt as "now" for expiry.
+    const future = importMemoryJson(store, "work", {
+      format: "artificial-persona.memory.v1",
+      notes: [
+        {
+          text: "From the future.",
+          key: "fact:future",
+          topic: "ops",
+          updatedAt: base + 365 * 86_400_000,
+          createdAt: base + 365 * 86_400_000,
+        },
+      ],
+    });
+    assert.equal(future.imported, 1);
+    assert.ok(
+      store.listNotes("work").some((n) => n.key === "fact:soon"),
+      "unrelated note expiring before the imported date survives"
+    );
+
+    // Older copies differing only in topic or expiresAt are conflicts, and
+    // must not overwrite (or expire) the newer note.
+    const staleMeta = importMemoryJson(store, "work", {
+      format: "artificial-persona.memory.v1",
+      notes: [
+        {
+          text: "Current truth.",
+          key: "fact:truth",
+          topic: "other-topic",
+          updatedAt: base - 60_000,
+        },
+        {
+          text: "Current truth.",
+          key: "fact:truth",
+          topic: "ops",
+          expiresAt: base - 1000,
+          updatedAt: base - 60_000,
+        },
+      ],
+    });
+    assert.equal(staleMeta.updated, 0);
+    assert.equal(staleMeta.conflicts, 2);
+    const kept = store.listNotes("work").find((n) => n.key === "fact:truth");
+    assert.equal(kept.topic, "ops");
+    assert.equal(kept.expiresAt, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
