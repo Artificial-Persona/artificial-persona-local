@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -14,16 +13,19 @@ import {
   loadConfig,
   removePersonaConfig,
   updatePersonaConfig,
+  usualDataDir,
   withConfigLock,
 } from "./config.mjs";
 import {
-  atomicWriteFile,
+  closeToOthers,
   isProbablyText,
   isValidSlug,
+  makePrivateDir,
   mimeForPath,
   normalizeSkillName,
   normalizeVirtualPath,
   resolveConfinedPath,
+  writePrivateFile,
 } from "./fs-safe.mjs";
 import { diffLines } from "./diff.mjs";
 import { inertLine } from "./frame.mjs";
@@ -199,7 +201,10 @@ function checkSkill({ name, markdown } = {}) {
 export class LocalPersonaStore {
   constructor(dataDir) {
     this.dataDir = path.resolve(dataDir);
-    mkdirSync(path.join(this.dataDir, "personas"), { recursive: true });
+    makePrivateDir(this.personasRoot());
+    closeToOthers(this.personasRoot());
+    // A folder someone chose may hold other things too, so only the usual one is closed as a whole.
+    if (this.dataDir === usualDataDir()) closeToOthers(this.dataDir);
   }
 
   personasRoot() {
@@ -316,14 +321,14 @@ export class LocalPersonaStore {
     });
 
     const dir = this.personaDir(cleanSlug);
-    mkdirSync(path.join(dir, "files"), { recursive: true });
-    mkdirSync(path.join(dir, "skills"), { recursive: true });
+    makePrivateDir(path.join(dir, "files"));
+    makePrivateDir(path.join(dir, "skills"));
 
     const initialAgents =
       typeof agentsMd === "string" ? agentsMd : DEFAULT_AGENTS_MD(cleanName);
-    atomicWriteFile(this.agentsPath(cleanSlug), initialAgents);
+    writePrivateFile(this.agentsPath(cleanSlug), initialAgents);
     if (!existsSync(this.memoryPath(cleanSlug))) {
-      atomicWriteFile(
+      writePrivateFile(
         this.memoryPath(cleanSlug),
         JSON.stringify({ format: MEMORY_FORMAT, notes: [] }, null, 2) + "\n"
       );
@@ -370,7 +375,7 @@ export class LocalPersonaStore {
   writeInstructions(slug, markdown) {
     this.requirePersona(slug);
     const normalized = checkInstructions(markdown);
-    this.locked(slug, () => atomicWriteFile(this.agentsPath(slug), normalized));
+    this.locked(slug, () => writePrivateFile(this.agentsPath(slug), normalized));
     return { path: "/AGENTS.md", bytes: Buffer.byteLength(normalized, "utf8") };
   }
 
@@ -398,7 +403,7 @@ export class LocalPersonaStore {
   /** Only inside locked(), together with the read it is based on. */
   _writeMemoryFile(slug, notes) {
     touchLocks();
-    atomicWriteFile(
+    writePrivateFile(
       this.memoryPath(slug),
       JSON.stringify({ format: MEMORY_FORMAT, notes }, null, 2) + "\n"
     );
@@ -706,6 +711,17 @@ export class LocalPersonaStore {
     };
   }
 
+  /** Every file of a persona, however deep, for copying it as a whole. */
+  allFiles(slug) {
+    this.requirePersona(slug);
+    return this._walkFiles(this.filesDir(slug), "/", Infinity).filter((f) => f.kind === "file");
+  }
+
+  /** The bytes of one file. readFile() gives apps a page of it instead. */
+  readFileBytes(slug, filePath) {
+    return readFileSync(resolveConfinedPath(this.filesDir(slug), filePath).fullPath);
+  }
+
   readFile(slug, { path: filePath, offset = 1, limit = 200 } = {}) {
     this.requirePersona(slug);
     const { virtualPath, fullPath } = resolveConfinedPath(this.filesDir(slug), filePath);
@@ -780,7 +796,7 @@ export class LocalPersonaStore {
     if (data.length > MAX_FILE_BYTES) {
       throw new Error(`File exceeds maximum size of ${MAX_FILE_BYTES} bytes.`);
     }
-    atomicWriteFile(fullPath, data);
+    writePrivateFile(fullPath, data);
     return {
       path: virtualPath,
       sizeBytes: data.length,
@@ -794,7 +810,7 @@ export class LocalPersonaStore {
     if (existsSync(fullPath) && !lstatSync(fullPath).isDirectory()) {
       throw new Error(`A file already exists at "${virtualPath}".`);
     }
-    mkdirSync(fullPath, { recursive: true });
+    makePrivateDir(fullPath);
     return { path: virtualPath, kind: "folder" };
   }
 
@@ -961,7 +977,7 @@ export class LocalPersonaStore {
     this.requirePersona(slug);
     const { name: clean, markdown, meta } = checkSkill(input);
     const { fullPath } = resolveConfinedPath(this.skillsDir(slug), `/${clean}/SKILL.md`);
-    this.locked(slug, () => atomicWriteFile(fullPath, markdown));
+    this.locked(slug, () => writePrivateFile(fullPath, markdown));
     return {
       name: clean,
       title: meta.name,
@@ -999,7 +1015,7 @@ export class LocalPersonaStore {
 
   _writeProposals(slug, proposals) {
     if (proposals.length === 0) rmSync(this.proposalsPath(slug), { force: true });
-    else atomicWriteFile(this.proposalsPath(slug), JSON.stringify({ proposals }, null, 2) + "\n", 0o600);
+    else writePrivateFile(this.proposalsPath(slug), JSON.stringify({ proposals }, null, 2) + "\n");
   }
 
   /** What a proposal would replace, as it is now; empty for a skill that doesn't exist yet. */

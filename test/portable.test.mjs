@@ -190,3 +190,36 @@ test("an archive that is refused creates no persona and changes nothing in an ex
   assert.equal(store.readInstructions("work"), "Mine.");
   assert.throws(() => store.readFile("work", { path: "/x.md" }), /not found/);
 });
+
+test("an archive that unpacks to more than the limit is refused before it is unpacked", (t) => {
+  const store = importStore(t);
+  const zip = zipSync({ "personas/a/files/zeros.bin": new Uint8Array(60 * 1024 * 1024) });
+  const before = process.memoryUsage().arrayBuffers;
+  assert.throws(() => importPersonaZip(store, "new", zip), /maximum uncompressed size/);
+  assert.ok(process.memoryUsage().arrayBuffers - before < 10 * 1024 * 1024);
+
+  // One that claims to be small gets no more room than it claims.
+  const lying = Buffer.from(zipSync({ "personas/a/files/zeros.bin": new Uint8Array(1024 * 1024) }));
+  const directory = lying.indexOf(Buffer.from([0x50, 0x4b, 1, 2]));
+  lying.writeUInt32LE(10, directory + 24);
+  try {
+    importPersonaZip(store, "lying", lying);
+    assert.ok(store.readFileBytes("lying", "/zeros.bin").length <= 10);
+  } catch {
+    assert.equal(store.exists("lying"), false);
+  }
+});
+
+test("export and import name what they leave out", (t) => {
+  const store = importStore(t);
+  store.writeSkill("work", { name: "triage", markdown: "---\nname: triage\ndescription: d\n---\nx" });
+  writeFileSync(path.join(store.skillsDir("work"), "triage", "run.sh"), "echo");
+  writeFileSync(path.join(store.filesDir("work"), "big.bin"), new Uint8Array(5 * 1024 * 1024 + 1));
+  const left = [];
+  const zip = exportPersonaZip(store, "work", left);
+  assert.deepEqual(left.map((s) => path.basename(s.path)), ["big.bin"]);
+
+  const res = importPersonaZip(store, "copy", zipSync({ ...unzipSync(zip), "personas/work/files/skills/bad/SKILL.md": strToU8("no frontmatter") }));
+  assert.deepEqual(res.skipped.map((s) => s.path).sort(), ["/skills/bad/SKILL.md", "/skills/triage/run.sh"]);
+  assert.equal(res.skillsImported, 1);
+});

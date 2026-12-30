@@ -24,7 +24,7 @@ npm ci
 npm start
 ```
 
-Open `http://127.0.0.1:4311` to view and edit your personas (`work` and `personal` are created on first run).
+Open the link it prints to view and edit your personas (`work` and `personal` are created on first run). The link works once, for 10 minutes, and your browser then stays signed in. For another browser, run `ap-local dashboard` (`node cli.mjs dashboard` in a cloned folder).
 
 If you cloned the repository and want the `ap-local` command globally from your checkout:
 
@@ -53,7 +53,7 @@ ap-local link work --http
 docker compose up -d
 ```
 
-The container binds strictly to `127.0.0.1:4311` and persists persona folders in a local volume.
+The container binds strictly to `127.0.0.1:4311` and persists persona folders in a local volume. To open the dashboard, print a link with `docker compose exec ap-local node cli.mjs dashboard`.
 
 ## On-disk layout
 
@@ -78,6 +78,7 @@ Everything is plain, readable, Git-friendly files inside `~/.artificial-persona-
 | Command | What it does |
 | --- | --- |
 | `ap-local start [--port 4311] [--read-only]` | Start the localhost Web UI and Streamable HTTP MCP server |
+| `ap-local dashboard [--port 4311]` | Print a new link to the Web UI |
 | `ap-local mcp --persona <slug> [--read-only]` | Serve one persona over stdio MCP |
 | `ap-local personas list` | List local personas and counts |
 | `ap-local personas create <slug> [--name NAME]` | Create a new isolated persona |
@@ -90,8 +91,8 @@ Everything is plain, readable, Git-friendly files inside `~/.artificial-persona-
 | `ap-local unlink [--dry-run]` | Remove local Artificial Persona config entries |
 | `ap-local export <slug> [-o FILE] [--memory-only]` | Export portable ZIP or `memory.json` |
 | `ap-local import <slug> <FILE>` | Import a portable ZIP or `memory.json` |
-| `ap-local push <slug> [--server URL] [--token TOKEN] [--workspace ID] [--remote SLUG] [--dry-run]` | Sync a local persona to Artificial Persona Cloud |
-| `ap-local pull <slug> [--server URL] [--token TOKEN] [--workspace ID] [--remote SLUG] [--dry-run]` | Pull instructions, skills, and notes from Artificial Persona Cloud into your local folder |
+| `ap-local push <slug> [--server URL] [--token TOKEN] [--workspace ID] [--remote SLUG] [--dry-run] [--approval ID]` | Sync a local persona to Artificial Persona Cloud. New instructions and skills for a persona that exists there wait for its owner |
+| `ap-local pull <slug> [--server URL] [--token TOKEN] [--workspace ID] [--remote SLUG] [--dry-run]` | Pull instructions, skills, and notes from Artificial Persona Cloud. They replace your local versions: `--dry-run` shows which |
 
 ## Memory provenance and conflicts
 
@@ -136,8 +137,23 @@ edit files or run commands on your computer can still change these files itself.
 ## Security defaults
 
 - **Loopback only:** Binds to `127.0.0.1` by default and validates `Host` and `Origin` headers to protect against DNS rebinding and cross-site requests.
-- **Per-persona isolation:** Each persona has its own random bearer token (`apl_p_...`). A token for `personal` is rejected (`HTTP 403`) on `/p/work/mcp`.
+- **Per-persona tokens:** Each persona has its own random bearer token (`apl_p_...`). A token for `personal` is rejected (`HTTP 403`) on `/p/work/mcp`.
+- **Dashboard sign-in:** The dashboard can read and change every persona, so it opens only with a link that `ap-local` printed.
+- **Private files:** The persona folders can be read by your own account on this computer, not by other accounts.
 - **Confined file access:** File and skill operations resolve canonical paths inside each persona folder and refuse symbolic links and `..` traversal.
+
+### What personas do not protect against
+
+Personas keep contexts apart for apps that use the MCP server. They are not a
+wall between programs. An app that may read files or run commands under your
+account, as most coding agents can, is able to read and change every persona's
+folder and `config.json` with its tokens.
+
+If one agent must not reach another persona's data, run it under a separate
+account or in a container that has no access to `~/.artificial-persona-local`,
+or block that folder in the app's own sandbox settings. The same goes for
+imports: `ap-local import` and `ap-local pull` replace `AGENTS.md` and skills
+without asking, so use them only with archives and workspaces you trust.
 
 See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 
