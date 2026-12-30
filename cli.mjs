@@ -5,6 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import {
   DEFAULT_HOST,
   DEFAULT_PORT,
+  createSignInCode,
   defaultDataDir,
   loadConfig,
   rotatePersonaToken,
@@ -71,6 +72,8 @@ Usage:
     --no-auth                              Disable bearer token check (localhost only)
     --allow-instruction-writes             Let apps change AGENTS.md and skills without your approval
 
+  ap-local dashboard [--port <num>]        Print a new link to the Web UI (works once, for 10 minutes)
+
   ap-local mcp --persona <slug>            Serve one persona over stdio MCP
     --data-dir <path>                      Data directory
     --read-only                            Expose read-only MCP tools only
@@ -106,8 +109,36 @@ Usage:
     --workspace <id>                       Optional target team workspace ID
     --remote <slug>                        Optional remote persona slug (default: <slug>)
     --dry-run                              Preview cloud sync plan without applying
+    --approval <id>                        Finish a push after the owner approved it in the dashboard
   ap-local pull <slug> [options]           Pull instructions, skills & notes from Cloud into local folder
+    --dry-run                              Show what would be replaced without changing anything
 `);
+}
+
+function baseUrl(host, port) {
+  return `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`;
+}
+
+/** The code is behind the #, so a browser doesn't send it with the address or put it in a log. */
+function dashboardLink(dataDir, base) {
+  return `${base}/#code=${createSignInCode(dataDir)}`;
+}
+
+/** The server's address and data folder are only known to a second command if it is told. */
+function dashboardCommand(flags) {
+  const given = ["data-dir", "host", "port"].filter((f) => typeof flags[f] === "string" && flags[f] !== "0.0.0.0");
+  return ["ap-local dashboard", ...given.map((f) => `--${f} ${flags[f]}`)].join(" ");
+}
+
+/** Text that an app or an archive wrote: control characters in it must not redraw the terminal. */
+function printable(text) {
+  return String(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "\uFFFD");
+}
+
+function printSkipped(skipped, verb) {
+  if (skipped.length === 0) return;
+  console.log(`Not ${verb}:`);
+  for (const { path: what, reason } of skipped) console.log(printable(`  ${what}: ${reason}`));
 }
 
 async function main() {
@@ -152,11 +183,16 @@ async function main() {
       });
       const addr = server.address();
       const boundPort = typeof addr === "object" && addr ? addr.port : port;
-      const base = `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${boundPort}`;
+      const base = baseUrl(host, boundPort);
 
       console.log(`Artificial Persona Local listening on ${base}`);
       console.log(`Data folder: ${dataDir}`);
-      console.log(`Web UI:      ${base}`);
+      if (requireAuth) {
+        console.log(`Web UI:      ${dashboardLink(dataDir, base)}`);
+        console.log(`             This link works once, for 10 minutes. "${dashboardCommand(flags)}" prints a new one.`);
+      } else {
+        console.log(`Web UI:      ${base}`);
+      }
       console.log(`MCP routes:`);
       for (const p of store.listPersonas()) {
         console.log(`  - ${p.slug.padEnd(14)} ${base}/p/${p.slug}/mcp`);
@@ -170,6 +206,12 @@ async function main() {
       };
       process.on("SIGINT", shutdown);
       process.on("SIGTERM", shutdown);
+      return;
+    }
+
+    case "dashboard": {
+      const host = typeof flags.host === "string" ? flags.host : DEFAULT_HOST;
+      console.log(dashboardLink(dataDir, baseUrl(host, Number(flags.port ?? DEFAULT_PORT))));
       return;
     }
 
@@ -234,8 +276,7 @@ async function main() {
       for (const p of proposals) {
         console.log(`${p.title}  (${new Date(p.createdAt).toLocaleString()})`);
         if (p.outdated) console.log("The file changed after this was proposed, so it can only be rejected.");
-        // An app wrote this text: control characters in it must not redraw the terminal.
-        for (const l of p.diff) console.log(`${l.op} ${l.text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "\uFFFD")}`);
+        for (const l of p.diff) console.log(`${l.op} ${printable(l.text)}`);
         console.log(`\n  ap-local approve ${slug} ${p.id}\n  ap-local reject ${slug} ${p.id}\n`);
       }
       return;
@@ -324,9 +365,11 @@ async function main() {
         return;
       }
       const out = typeof flags.out === "string" ? flags.out : `persona-${slug}.zip`;
-      const zip = exportPersonaZip(store, slug);
+      const skipped = [];
+      const zip = exportPersonaZip(store, slug, skipped);
       writeFileSync(out, Buffer.from(zip));
       console.log(`Exported persona "${slug}" (${zip.byteLength} bytes) to ${out}`);
+      printSkipped(skipped, "exported");
       return;
     }
 
@@ -350,6 +393,7 @@ async function main() {
       console.log(
         `Imported archive into "${slug}": instructions=${res.instructionsImported}, skills=${res.skillsImported}, files=${res.filesImported}, notes=${res.memory.imported + res.memory.updated}, conflicts=${res.memory.conflicts} not overwritten.`
       );
+      printSkipped(res.skipped, "imported");
       return;
     }
 
@@ -363,28 +407,38 @@ async function main() {
         workspace: typeof flags.workspace === "string" ? flags.workspace : null,
         remoteSlug: typeof flags.remote === "string" ? flags.remote : slug,
         dryRun: flags["dry-run"] === true,
+        approvalId: typeof flags.approval === "string" ? flags.approval : null,
       });
       if (res.dryRun) {
         console.log(`Dry run for "${slug}": plan ${res.planId}, ${res.operations} op(s) (${res.skillsCount} skills, ${res.filesCount} files).`);
       } else {
-        console.log(`Pushed "${slug}" to cloud: plan ${res.planId}, ${res.skillsCount} skills, ${res.filesCount} files, ${res.notesPushed} notes.`);
+        console.log(`Pushed "${slug}" to cloud: ${res.applied} change(s) made from ${res.skillsCount} skills and ${res.filesCount} files, ${res.notesPushed} notes.`);
       }
+      printSkipped(res.skipped, "pushed");
+      for (const a of res.approvals) {
+        console.log(printable(`Changes to AGENTS.md and skills wait for the owner. Approve them at ${a.reviewUrl}`));
+        console.log(printable(`Then run the same command again with --approval ${a.approvalId}`));
+      }
+      if (res.remaining) throw new Error(`${res.remaining} change(s) are not made yet. Run the same command again.`);
       return;
     }
 
     case "pull": {
       const slug = positional[1];
-      if (!slug) throw new Error("Usage: ap-local pull <slug> [--server URL] [--token KEY] [--workspace ID]");
+      if (!slug) throw new Error("Usage: ap-local pull <slug> [--server URL] [--token KEY] [--workspace ID] [--dry-run]");
       const token = typeof flags.token === "string" ? flags.token : process.env.AP_CLOUD_TOKEN;
       const res = await pullPersonaFromCloud(store, slug, {
         server: typeof flags.server === "string" ? flags.server : "https://artificialpersona.org",
         token,
         workspace: typeof flags.workspace === "string" ? flags.workspace : null,
         remoteSlug: typeof flags.remote === "string" ? flags.remote : slug,
+        dryRun: flags["dry-run"] === true,
       });
       console.log(
-        `Pulled "${slug}" from cloud: instructions=${res.instructionsPulled}, skills=${res.skillsPulled}, notes=${res.notesPulled}.`
+        `${res.dryRun ? "Dry run, nothing was changed. Would pull" : "Pulled"} "${slug}" from cloud: instructions=${res.instructionsPulled}, skills=${res.skillsPulled}, notes=${res.notesPulled}.`
       );
+      if (res.replaces.length) console.log(`${res.dryRun ? "Would replace" : "Replaced"} your version of: ${res.replaces.join(", ")}`);
+      printSkipped(res.skipped, "pulled");
       return;
     }
 

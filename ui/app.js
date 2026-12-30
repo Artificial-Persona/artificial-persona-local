@@ -21,18 +21,77 @@ function showToast(message, isError = false) {
   toastTimer = setTimeout(() => el.classList.add("hidden"), 3500);
 }
 
-async function api(url, opts = {}) {
+// Kept in this page's own storage and not in a cookie: a browser sends its cookies for 127.0.0.1 to every port,
+// so to any other program that serves a page on this computer.
+const KEY = "ap_local_key";
+
+async function request(url, opts = {}) {
+  const key = localStorage.getItem(KEY);
   const headers = {
-    "X-AP-Local": "1",
+    ...(key ? { Authorization: `Bearer ${key}` } : {}),
     ...(opts.body ? { "Content-Type": "application/json" } : {}),
     ...(opts.headers || {}),
   };
   const res = await fetch(url, { ...opts, headers });
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const { error } = await res.json().catch(() => ({}));
+    if (res.status === 401) showSignIn(key ? "This browser is no longer signed in." : "");
+    throw Object.assign(new Error(error || `Request failed (${res.status})`), { status: res.status });
   }
-  return data;
+  return res;
+}
+
+async function api(url, opts) {
+  return (await request(url, opts)).json().catch(() => ({}));
+}
+
+function showSignIn(reason) {
+  localStorage.removeItem(KEY);
+  $("sign-in-reason").textContent = reason;
+  $("sign-in").classList.remove("hidden");
+  $("shell").classList.add("hidden");
+}
+
+/** Opens the dashboard, with the code from the link that ap-local printed if there is one. */
+async function start() {
+  const code = new URLSearchParams(location.hash.slice(1)).get("code");
+  let reason = "";
+  if (code) {
+    history.replaceState(null, "", location.pathname);
+    const res = await fetch("/api/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) localStorage.setItem(KEY, data.token);
+    else reason = data.error || `Request failed (${res.status})`;
+  }
+  try {
+    await loadPersonas();
+  } catch (err) {
+    // An old link doesn't matter to a browser that is signed in already.
+    if (err.status === 401) {
+      if (reason) $("sign-in-reason").textContent = reason;
+      return;
+    }
+    showToast(err.message, true);
+  }
+  $("sign-in").classList.add("hidden");
+  $("shell").classList.remove("hidden");
+}
+
+async function download(what, filename) {
+  try {
+    const blob = await (await request(`/api/personas/${encodeURIComponent(state.activeSlug)}/${what}`)).blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+  } catch (err) {
+    showToast(err.message, true);
+  }
 }
 
 async function copyText(text, label) {
@@ -94,9 +153,6 @@ async function selectPersona(slug) {
   $("persona-meta").textContent = stats
     ? `${slug} · ${stats.notesError ? "notes can’t be read" : `${stats.notesCount} notes`} · ${stats.skillsCount} skills · ${stats.filesCount} files`
     : slug;
-
-  $("btn-export-zip").href = `/api/personas/${encodeURIComponent(slug)}/export.zip`;
-  $("btn-export-memory").href = `/api/personas/${encodeURIComponent(slug)}/memory.json`;
 
   await loadProposals().catch((err) => showToast(err.message, true));
   await refreshActiveTab();
@@ -593,4 +649,9 @@ document.querySelectorAll(".copy-snippet").forEach((btn) => {
   });
 });
 
-loadPersonas().catch((err) => showToast(err.message, true));
+$("btn-export-zip").addEventListener("click", () => state.activeSlug && download("export.zip", `persona-${state.activeSlug}.zip`));
+$("btn-export-memory").addEventListener("click", () => state.activeSlug && download("memory.json", `${state.activeSlug}-memory.json`));
+
+// A link opened in a tab that shows the dashboard already only changes what is behind the #.
+window.addEventListener("hashchange", start);
+start().catch((err) => showToast(err.message, true));

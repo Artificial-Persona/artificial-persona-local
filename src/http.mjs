@@ -7,6 +7,7 @@ import {
   DEFAULT_HOST,
   DEFAULT_PORT,
   loadConfig,
+  redeemSignInCode,
   rotatePersonaToken,
   verifyPersonaToken,
   verifyUiToken,
@@ -17,8 +18,32 @@ import { createPersonaMcpServer } from "./mcp.mjs";
 import { exportMemoryJson, exportPersonaZip, importMemoryJson } from "./portable.mjs";
 
 const UI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "ui");
-const MAX_JSON_BODY = 6 * 1024 * 1024;
-const UI_COOKIE_NAME = "ap_local_ui";
+/** A file of 5 MiB, the most a persona takes, is 6.7 MiB as base64. */
+const MAX_JSON_BODY = 10 * 1024 * 1024;
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** The store refuses a request with a plain Error. Any other kind is a fault of ours or of the disk. */
+function statusOf(err) {
+  if (err?.status) return err.status;
+  if (err?.code === "STORE_BUSY") return 503;
+  if (err?.code === "MEMORY_CONFLICT") return 409;
+  if (!(err instanceof Error) || err.constructor !== Error || err.code !== undefined) return 500;
+  return /not found/i.test(err.message) ? 404 : 400;
+}
+
+function decodeSegment(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new HttpError(400, "Invalid address.");
+  }
+}
 
 function baseSecurityHeaders(extra = {}) {
   return {
@@ -38,18 +63,6 @@ function sendJson(res, status, payload, extraHeaders = {}) {
     "Content-Length": Buffer.byteLength(body),
   });
   res.end(body);
-}
-
-function parseCookies(header) {
-  const out = {};
-  for (const part of String(header || "").split(";")) {
-    const idx = part.indexOf("=");
-    if (idx <= 0) continue;
-    const key = part.slice(0, idx).trim();
-    const val = part.slice(idx + 1).trim();
-    out[key] = decodeURIComponent(val);
-  }
-  return out;
 }
 
 function extractBearer(req) {
@@ -84,14 +97,23 @@ async function readJsonBody(req) {
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > MAX_JSON_BODY) {
-      throw new Error("Request body too large.");
-    }
-    chunks.push(chunk);
+    // The rest is read but not kept: a client that is still sending would not see the answer.
+    if (total <= MAX_JSON_BODY) chunks.push(chunk);
+    else chunks.length = 0;
+  }
+  if (total > MAX_JSON_BODY) {
+    throw new HttpError(413, `The request is larger than ${MAX_JSON_BODY / 1024 / 1024} MiB. A file can have 5 MiB at most.`);
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) return {};
-  return JSON.parse(raw);
+  let body;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, "Invalid JSON body.");
+  }
+  if (body === null || typeof body !== "object") throw new HttpError(400, "Send a JSON object.");
+  return body;
 }
 
 function buildClientSnippets(baseUrl, slug, token) {
@@ -137,16 +159,7 @@ export function createLocalHttpServer(
   const isUiAuthorized = (req) => {
     if (!requireAuth) return true;
     const bearer = extractBearer(req);
-    if (bearer && verifyUiToken(dataDir, bearer)) return true;
-    const cookies = parseCookies(req.headers.cookie);
-    if (cookies[UI_COOKIE_NAME] && verifyUiToken(dataDir, cookies[UI_COOKIE_NAME])) {
-      // Require custom header on state-changing browser requests as an extra CSRF guard
-      if (req.method !== "GET" && req.method !== "HEAD") {
-        return req.headers["x-ap-local"] === "1";
-      }
-      return true;
-    }
-    return false;
+    return Boolean(bearer) && verifyUiToken(dataDir, bearer);
   };
 
   const server = http.createServer(async (req, res) => {
@@ -161,6 +174,7 @@ export function createLocalHttpServer(
       const addr = server.address();
       const actualPort = typeof addr === "object" && addr ? addr.port : port;
       const baseUrl = `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${actualPort}`;
+      if (!URL.canParse(req.url || "/", baseUrl)) throw new HttpError(400, "Invalid address.");
       const url = new URL(req.url || "/", baseUrl);
       const pathname = url.pathname;
 
@@ -176,10 +190,8 @@ export function createLocalHttpServer(
       // Per-persona MCP Streamable HTTP endpoint: /p/:slug/mcp
       const mcpMatch = /^\/p\/([^/]+)\/mcp\/?$/.exec(pathname);
       if (mcpMatch) {
-        const slug = decodeURIComponent(mcpMatch[1]);
-        if (!isValidSlug(slug) || !store.exists(slug)) {
-          return sendJson(res, 404, { error: `Persona "${slug}" not found.` });
-        }
+        const slug = decodeSegment(mcpMatch[1]);
+        // The token comes first: without a valid one, a persona that doesn't exist gets the same answer as any other.
         if (requireAuth) {
           const token = extractBearer(req);
           if (!token) {
@@ -193,6 +205,9 @@ export function createLocalHttpServer(
           if (!verifyPersonaToken(dataDir, slug, token)) {
             return sendJson(res, 403, { error: "Token is not valid for this persona." });
           }
+        }
+        if (!isValidSlug(slug) || !store.exists(slug)) {
+          return sendJson(res, 404, { error: `Persona "${slug}" not found.` });
         }
 
         if (req.method !== "POST" && req.method !== "GET" && req.method !== "DELETE") {
@@ -214,11 +229,12 @@ export function createLocalHttpServer(
         if (req.method === "POST") {
           try {
             parsedBody = await readJsonBody(req);
-          } catch {
-            return sendJson(res, 400, {
+          } catch (err) {
+            const status = statusOf(err);
+            return sendJson(res, status, {
               jsonrpc: "2.0",
               id: null,
-              error: { code: -32700, message: "Invalid JSON body." },
+              error: { code: status === 413 ? -32600 : -32700, message: err.message },
             });
           }
         }
@@ -230,6 +246,12 @@ export function createLocalHttpServer(
       if (pathname.startsWith("/api/")) {
         if (req.headers["sec-fetch-site"] === "cross-site") {
           return sendJson(res, 403, { error: "Cross-site requests are blocked." });
+        }
+        // The dashboard trades the code from its link for the key it then sends with every request.
+        if (pathname === "/api/session" && req.method === "POST") {
+          const uiToken = redeemSignInCode(dataDir, (await readJsonBody(req)).code);
+          if (!uiToken) return sendJson(res, 401, { error: "This link was used already or has expired." });
+          return sendJson(res, 200, { token: uiToken });
         }
         if (!isUiAuthorized(req)) {
           return sendJson(res, 401, { error: "Unauthorized local UI request." });
@@ -252,7 +274,7 @@ export function createLocalHttpServer(
 
         const personaMatch = /^\/api\/personas\/([^/]+)(?:\/(.*))?$/.exec(pathname);
         if (personaMatch) {
-          const slug = decodeURIComponent(personaMatch[1]);
+          const slug = decodeSegment(personaMatch[1]);
           const sub = personaMatch[2] || "";
           if (!isValidSlug(slug) || !store.exists(slug)) {
             return sendJson(res, 404, { error: `Persona "${slug}" not found.` });
@@ -305,7 +327,7 @@ export function createLocalHttpServer(
           }
           const decideMatch = /^proposals\/([^/]+)\/(approve|reject)$/.exec(sub);
           if (decideMatch && req.method === "POST") {
-            const id = decodeURIComponent(decideMatch[1]);
+            const id = decodeSegment(decideMatch[1]);
             return sendJson(res, 200, store.decideProposal(slug, id, decideMatch[2] === "approve"));
           }
 
@@ -327,7 +349,7 @@ export function createLocalHttpServer(
           }
           const noteDelMatch = /^notes\/([^/]+)$/.exec(sub);
           if (noteDelMatch && req.method === "DELETE") {
-            const id = decodeURIComponent(noteDelMatch[1]);
+            const id = decodeSegment(noteDelMatch[1]);
             return sendJson(res, 200, store.forgetNote(slug, { id }));
           }
 
@@ -420,12 +442,6 @@ export function createLocalHttpServer(
             "Content-Security-Policy":
               "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
           };
-          if (asset.file === "index.html" && req.headers["sec-fetch-site"] !== "cross-site") {
-            const cfg = loadConfig(dataDir);
-            headers["Set-Cookie"] = `${UI_COOKIE_NAME}=${encodeURIComponent(
-              cfg.uiToken
-            )}; HttpOnly; SameSite=Strict; Path=/`;
-          }
           res.writeHead(200, headers);
           res.end(content);
           return;
@@ -435,13 +451,8 @@ export function createLocalHttpServer(
       return sendJson(res, 404, { error: "Not found." });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Internal server error.";
-      const status = /not found/i.test(msg)
-        ? 404
-        : /invalid|required|exceeds|refus|already exists|confirm/i.test(msg)
-          ? 400
-          : 500;
       if (!res.headersSent) {
-        sendJson(res, status, { error: msg });
+        sendJson(res, statusOf(err), { error: msg });
       }
     }
   });

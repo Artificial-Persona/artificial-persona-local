@@ -1,5 +1,12 @@
 # Security Policy
 
+## What is protected
+
+Artificial Persona Local is made for one person on one computer.
+
+- **Protected:** one persona's data from an app that only has another persona's MCP token; all data from websites in your browser, from other computers, and from other accounts on the same computer.
+- **Not protected:** your personas from programs that run under your own account with access to your files. They can open the data folder directly. See "What personas do not protect against" in the [README](README.md).
+
 ## Reporting a Vulnerability
 
 If you discover a security issue in Artificial Persona Local (such as path traversal, cross-persona data leakage, DNS rebinding bypass, or CSRF/XSS in the local UI), please **do not** open a public GitHub issue.

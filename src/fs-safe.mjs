@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -62,7 +63,7 @@ export function resolveConfinedPath(rootDir, virtualPath, { allowRoot = false } 
   if (!norm) throw new Error("Invalid path.");
   if (norm === "/" && !allowRoot) throw new Error("A file or folder path is required.");
 
-  mkdirSync(rootDir, { recursive: true });
+  mkdirSync(rootDir, { recursive: true, mode: 0o700 });
   const rootStat = lstatSync(rootDir);
   if (rootStat.isSymbolicLink()) {
     throw new Error("Refusing symlinked storage root.");
@@ -91,6 +92,26 @@ export function resolveConfinedPath(rootDir, virtualPath, { allowRoot = false } 
     throw new Error("Path escapes persona storage root.");
   }
   return { virtualPath: norm, fullPath: finalPath };
+}
+
+/** Creates a folder that other accounts on this computer can't open. One that is there keeps its permissions. */
+export function makePrivateDir(dir) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+}
+
+/** Closes a folder made by an earlier version, which left it readable for other accounts. */
+export function closeToOthers(dir) {
+  try {
+    if (process.platform !== "win32" && (lstatSync(dir).mode & 0o077) !== 0) chmodSync(dir, 0o700);
+  } catch {
+    // Someone else's folder, or a file system without permissions: it stays as it is.
+  }
+}
+
+/** Atomic write of a persona's data, which only this account may read. */
+export function writePrivateFile(filePath, data) {
+  makePrivateDir(path.dirname(filePath));
+  atomicWriteFile(filePath, data, 0o600);
 }
 
 /**

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -44,6 +44,13 @@ test("per-persona tokens enforce HTTP 401/403 isolation and block cross-origin /
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
     });
     assert.equal(crossToken.status, 403);
+
+    // Without a valid token, nobody learns which personas exist.
+    const answers = (slug, headers) =>
+      fetch(`${base}/p/${slug}/mcp`, { method: "POST", headers }).then(async (r) => [r.status, await r.text()]);
+    for (const headers of [{}, { Authorization: `Bearer ${personalToken}` }]) {
+      assert.deepEqual(await answers("nope", headers), await answers("work", headers));
+    }
 
     // Cross-origin request -> 403
     const crossOrigin = await fetch(`${base}/p/work/mcp`, {
@@ -125,4 +132,27 @@ test("filesystem confinement blocks path traversal, symlinks, and obvious secret
     rmSync(dir, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
   }
+});
+
+test("other accounts on the computer can't read the data folder", { skip: process.platform === "win32" }, (t) => {
+  const dir = makeTempDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const mode = (...parts) => (statSync(path.join(dir, ...parts)).mode & 0o777).toString(8);
+
+  const store = new LocalPersonaStore(path.join(dir, "new"));
+  store.ensureStarterPersonas();
+  store.writeFile("work", { path: "/docs/a.md", content: "a" });
+  for (const folder of ["", "personas", "personas/work", "personas/work/files", "personas/work/files/docs"]) {
+    assert.equal(mode("new", folder), "700", folder);
+  }
+  for (const file of ["config.json", "personas/work/AGENTS.md", "personas/work/memory.json", "personas/work/files/docs/a.md"]) {
+    assert.equal(mode("new", file), "600", file);
+  }
+
+  // A folder from an earlier version is closed. The chosen folder around it keeps its permissions.
+  mkdirSync(path.join(dir, "old", "personas"), { recursive: true });
+  chmodSync(path.join(dir, "old"), 0o755);
+  chmodSync(path.join(dir, "old", "personas"), 0o755);
+  new LocalPersonaStore(path.join(dir, "old"));
+  assert.deepEqual([mode("old"), mode("old", "personas")], ["755", "700"]);
 });

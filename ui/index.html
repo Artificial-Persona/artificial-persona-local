@@ -7,7 +7,17 @@
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <div class="shell">
+    <main id="sign-in" class="sign-in hidden">
+      <h1>Open the dashboard</h1>
+      <p id="sign-in-reason"></p>
+      <p>Run this in a terminal on this computer and open the link it prints:</p>
+      <pre>ap-local dashboard</pre>
+      <p class="muted small">
+        In a cloned folder: <code>node cli.mjs dashboard</code>. With Docker: <code>docker compose exec ap-local node cli.mjs dashboard</code>. The link works once, for 10
+        minutes. This browser then stays signed in.
+      </p>
+    </main>
+    <div id="shell" class="shell hidden">
       <aside class="sidebar">
         <div class="brand">
           <span class="brand-dot" aria-hidden="true"></span>
@@ -58,8 +68,8 @@
             <p id="persona-meta" class="muted small"></p>
           </div>
           <div class="topbar-actions">
-            <a id="btn-export-zip" class="btn btn-sm" download>Export ZIP</a>
-            <a id="btn-export-memory" class="btn btn-sm" download>Export memory.json</a>
+            <button id="btn-export-zip" class="btn btn-sm" type="button">Export ZIP</button>
+            <button id="btn-export-memory" class="btn btn-sm" type="button">Export memory.json</button>
             <button id="btn-delete-persona" class="btn btn-sm btn-danger" type="button">Delete</button>
           </div>
         </header>

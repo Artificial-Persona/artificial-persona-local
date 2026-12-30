@@ -9,20 +9,26 @@ const EXPORT_FORMAT = "artificial-persona-export/v1";
 const IMPORT_FORMATS = [EXPORT_FORMAT, "artificial-persona-team-export/v1"];
 const MAX_IMPORT_FILES = 500;
 const MAX_IMPORT_TOTAL_BYTES = 50 * 1024 * 1024;
+const TOO_LARGE = "Archive exceeds maximum uncompressed size of 50 MiB.";
 
-function collectDir(rootDir, zipPrefix, entries) {
+function collectDir(rootDir, zipPrefix, entries, skipped) {
   if (!existsSync(rootDir)) return;
   const walk = (dir, rel) => {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
       a.name.localeCompare(b.name)
     )) {
-      if (entry.isSymbolicLink() || entry.name.startsWith(".tmp-")) continue;
+      if (entry.name.startsWith(".tmp-")) continue;
       const full = path.join(dir, entry.name);
       const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
+      if (entry.isSymbolicLink()) {
+        skipped.push({ path: full, reason: "symbolic links are not followed" });
+      } else if (entry.isDirectory()) {
         walk(full, nextRel);
       } else if (entry.isFile()) {
-        if (statSync(full).size > MAX_FILE_BYTES) continue;
+        if (statSync(full).size > MAX_FILE_BYTES) {
+          skipped.push({ path: full, reason: "larger than 5 MiB" });
+          continue;
+        }
         entries[`${zipPrefix}/${nextRel}`] = new Uint8Array(readFileSync(full));
       }
     }
@@ -33,17 +39,17 @@ function collectDir(rootDir, zipPrefix, entries) {
 /**
  * Exports a single persona as a portable ZIP matching the public artificial-persona-export/v1
  * layout (AGENTS.md, skills/, files/, and memory.json in artificial-persona.memory.v1).
- * Never exports tokens or secrets.
+ * Never exports tokens or secrets. Files that are left out are added to `skipped`.
  */
-export function exportPersonaZip(store, slug) {
+export function exportPersonaZip(store, slug, skipped = []) {
   const persona = store.requirePersona(slug);
   const files = {};
 
   const instructions = store.readInstructions(slug);
   files[`personas/${slug}/files/AGENTS.md`] = strToU8(instructions);
 
-  collectDir(store.skillsDir(slug), `personas/${slug}/files/skills`, files);
-  collectDir(store.filesDir(slug), `personas/${slug}/files`, files);
+  collectDir(store.skillsDir(slug), `personas/${slug}/files/skills`, files, skipped);
+  collectDir(store.filesDir(slug), `personas/${slug}/files`, files, skipped);
 
   const notes = store.listNotes(slug, { includeHistory: true });
   const memoryPayload = {
@@ -177,8 +183,18 @@ function importNotes(store, slug, notes) {
 
 /** Finds the files an archive holds for a persona, and refuses the archive as a whole if one can't be imported. */
 function planImport(zipBytes) {
-  const unpacked = unzipSync(new Uint8Array(zipBytes));
-  const plan = { instructions: null, skills: [], files: new Map(), memories: [] };
+  // The archive says how large its files are, so one that is too large is refused before it takes up memory.
+  // fflate never unpacks more of a file than that size.
+  let declaredBytes = 0;
+  const unpacked = unzipSync(new Uint8Array(zipBytes), {
+    filter: (file) => {
+      declaredBytes += Math.max(file.size, file.originalSize);
+      if (declaredBytes > MAX_IMPORT_TOTAL_BYTES) throw new Error(TOO_LARGE);
+      return true;
+    },
+  });
+  const plan = { instructions: null, skills: [], files: new Map(), memories: [], skipped: [] };
+  const skip = (name, reason) => plan.skipped.push({ path: name, reason });
   const text = (bytes) => new TextDecoder("utf-8").decode(bytes);
   let totalBytes = 0;
   let entries = 0;
@@ -186,12 +202,15 @@ function planImport(zipBytes) {
   for (const [rawName, bytes] of Object.entries(unpacked)) {
     totalBytes += bytes.length;
     if (totalBytes > MAX_IMPORT_TOTAL_BYTES) {
-      throw new Error("Archive exceeds maximum uncompressed size of 50 MiB.");
+      throw new Error(TOO_LARGE);
     }
     if (rawName.endsWith("/")) continue;
 
     const cleanName = rawName.replace(/\\/g, "/").replace(/^\/+/, "");
-    if (cleanName.split("/").includes("..")) continue;
+    if (cleanName.split("/").includes("..")) {
+      skip(rawName, "its path leaves the folder");
+      continue;
+    }
 
     if (cleanName === "manifest.json") {
       checkManifest(text(bytes));
@@ -203,7 +222,7 @@ function planImport(zipBytes) {
       try {
         plan.memories.push(JSON.parse(text(bytes)));
       } catch {
-        // ignore invalid memory file
+        skip(cleanName, "not valid JSON");
       }
       continue;
     }
@@ -212,7 +231,10 @@ function planImport(zipBytes) {
     const fileMatch = /^personas\/[^/]+\/files\/(.+)$/.exec(cleanName);
     if (!fileMatch) continue;
     const inner = normalizeVirtualPath(`/${fileMatch[1]}`);
-    if (!inner || inner === "/") continue;
+    if (!inner || inner === "/") {
+      skip(cleanName, "its path can't be used here");
+      continue;
+    }
 
     // Only what is imported counts: a full part of a hosted export has this many files, and its manifest.
     if (++entries > MAX_IMPORT_FILES) {
@@ -223,7 +245,10 @@ function planImport(zipBytes) {
       plan.skills.push({ name: skillMatch[1], markdown: text(bytes) });
       continue;
     }
-    if (inner.startsWith("/skills/")) continue;
+    if (inner.startsWith("/skills/")) {
+      skip(inner, "only SKILL.md is imported, not a skill's other files");
+      continue;
+    }
 
     if (bytes.length > MAX_FILE_BYTES) {
       throw new Error(`"${inner}" in the archive exceeds the maximum size of ${MAX_FILE_BYTES} bytes.`);
@@ -286,8 +311,9 @@ function applyImport(store, slug, plan) {
     try {
       store.writeSkill(slug, skill);
       skillsImported++;
-    } catch {
-      // skip skills missing required frontmatter
+    } catch (err) {
+      if (isStoreError(err)) throw err;
+      plan.skipped.push({ path: `/skills/${skill.name}/SKILL.md`, reason: err.message });
     }
   }
   for (const [file, bytes] of plan.files) {
@@ -301,7 +327,7 @@ function applyImport(store, slug, plan) {
       memory.conflictDetails.push(...res.conflictDetails);
     } catch (err) {
       if (isStoreError(err)) throw err;
-      // ignore invalid memory file
+      plan.skipped.push({ path: "memory.json", reason: err.message });
     }
   }
 
@@ -311,5 +337,6 @@ function applyImport(store, slug, plan) {
     skillsImported,
     filesImported: plan.files.size,
     memory,
+    skipped: plan.skipped,
   };
 }
