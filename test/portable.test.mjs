@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { unzipSync } from "fflate";
+import { strToU8, unzipSync, zipSync } from "fflate";
 import { loadConfig } from "../src/config.mjs";
 import { linkProject, unlinkProject } from "../src/link.mjs";
 import {
@@ -114,55 +114,79 @@ test("linkProject and unlinkProject preserve sibling MCP servers and write zero 
   }
 });
 
-test("rejected archives leave no persona behind and never touch an existing target", async () => {
-  const { strToU8, zipSync } = await import("fflate");
-  const dir = mkdtempSync(path.join(os.tmpdir(), "ap-local-port-atomic-"));
-  try {
-    const store = new LocalPersonaStore(dir);
-    store.ensureStarterPersonas();
-    store.writeInstructions("work", "# Work\nOriginal instructions.");
+const json = (value) => strToU8(JSON.stringify(value));
+const notes = (...texts) => json({ notes: texts.map((text) => ({ text })) });
+const manifest = (fields = {}) => json({ format: "artificial-persona-export/v1", part: 1, totalParts: 1, ...fields });
+const ARCHIVE = {
+  "manifest.json": manifest(),
+  "personas/a/files/AGENTS.md": strToU8("From the archive."),
+  "personas/a/files/x.md": strToU8("x"),
+  "personas/a/memory.json": notes("One"),
+};
 
-    const payload = {
-      "personas/work/files/AGENTS.md": strToU8("# Work\nImported instructions."),
-      "personas/work/files/notes.md": strToU8("hello"),
-    };
+function importStore(t) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "ap-local-import-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new LocalPersonaStore(dir);
+  store.ensureStarterPersonas();
+  store.writeInstructions("work", "Mine.");
+  return store;
+}
 
-    // Oversized entry count: rejected before the target persona is created.
-    const many = { ...payload };
-    for (let i = 0; i < 501; i++) many[`personas/work/files/f${i}.md`] = strToU8("x");
-    assert.throws(() => importPersonaZip(store, "oversized", zipSync(many)), /maximum of 500 entries/);
-    assert.equal(store.exists("oversized"), false);
+test("every kind of export from artificialpersona.org can be imported", (t) => {
+  const store = importStore(t);
+  const team = zipSync({ ...ARCHIVE, "manifest.json": manifest({ format: "artificial-persona-team-export/v1" }) });
+  assert.equal(importPersonaZip(store, "team", team).filesImported, 1);
 
-    // Bad manifest format: rejected, existing target untouched.
-    const badManifest = zipSync({
-      ...payload,
-      "manifest.json": strToU8(JSON.stringify({ format: "something-else/v9", part: 1, totalParts: 1 })),
-    });
-    assert.throws(() => importPersonaZip(store, "work", badManifest), /Unsupported archive format/);
-    assert.match(store.readInstructions("work"), /Original instructions/);
+  // Parts go into the same persona one after another. A full one has 500 files besides its manifest.
+  const files = Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`personas/a/files/f${i}.md`, strToU8("x")]));
+  importPersonaZip(store, "parts", zipSync({ ...files, "manifest.json": manifest({ totalParts: 2 }) }));
+  const last = { "personas/a/files/last.md": strToU8("y"), "manifest.json": manifest({ part: 2, totalParts: 2 }) };
+  importPersonaZip(store, "parts", zipSync(last));
+  assert.equal(store.readFile("parts", { path: "/last.md" }).content, "y");
+  assert.equal(store.readFile("parts", { path: "/f499.md" }).content, "x");
 
-    // Multi-part archive: rejected rather than imported as far as it gets.
-    const multiPart = zipSync({
-      ...payload,
-      "manifest.json": strToU8(
-        JSON.stringify({ format: "artificial-persona-export/v1", part: 1, totalParts: 3 })
-      ),
-    });
-    assert.throws(() => importPersonaZip(store, "partial", multiPart), /multi-part/);
-    assert.equal(store.exists("partial"), false);
+  const { "manifest.json": _, ...handBuilt } = ARCHIVE;
+  assert.equal(importPersonaZip(store, "hand-built", zipSync(handBuilt)).memory.imported, 1);
+});
 
-    // A valid manifest still imports exactly as before.
-    const good = zipSync({
-      ...payload,
-      "manifest.json": strToU8(
-        JSON.stringify({ format: "artificial-persona-export/v1", part: 1, totalParts: 1 })
-      ),
-    });
-    const res = importPersonaZip(store, "restored", good);
-    assert.equal(res.instructionsImported, true);
-    assert.equal(res.filesImported, 1);
-    assert.match(store.readInstructions("restored"), /Imported instructions/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+test("the notes of every persona in an archive are imported", (t) => {
+  const store = importStore(t);
+  const res = importPersonaZip(store, "all", zipSync({ ...ARCHIVE, "personas/b/memory.json": notes("Two", "Three") }));
+  assert.equal(res.memory.imported, 3);
+  assert.deepEqual(store.listNotes("all").map((n) => n.text).sort(), ["One", "Three", "Two"]);
+});
+
+test("an archive that is refused creates no persona and changes nothing in an existing one", (t) => {
+  const store = importStore(t);
+  store.writeFile("work", { path: "/docs/a.md", content: "a" });
+  store.writeFile("work", { path: "/plain", content: "p" });
+  const tooMany = Object.fromEntries(Array.from({ length: 501 }, (_, i) => [`personas/a/files/f${i}.md`, strToU8("x")]));
+  const refused = [
+    [zipSync({ ...ARCHIVE, ...tooMany }), /maximum of 500 files/],
+    [zipSync({ ...ARCHIVE, "manifest.json": manifest({ format: "other/v9" }) }), /Unsupported archive format/],
+    [zipSync({ ...ARCHIVE, "manifest.json": manifest({ part: 3, totalParts: 2 }) }), /invalid part numbers/],
+    [zipSync({ ...ARCHIVE, "manifest.json": strToU8("{") }), /not valid JSON/],
+    [zipSync({ ...ARCHIVE, "personas/a/files/big.bin": new Uint8Array(5 * 1024 * 1024 + 1) }), /big\.bin.*maximum size/],
+    [zipSync({ ...ARCHIVE, "personas/a/files/x.md/y.md": strToU8("y") }), /both as a file and as a folder/],
+    [zipSync(ARCHIVE).slice(0, 100), /./],
+  ];
+  for (const [zip, message] of refused) {
+    assert.throws(() => importPersonaZip(store, "new", zip), message);
+    assert.equal(store.exists("new"), false);
+    assert.throws(() => importPersonaZip(store, "work", zip), message);
   }
+  const clashes = [
+    [{ "personas/a/files/docs": strToU8("d") }, /Cannot overwrite folder "\/docs"/],
+    [{ "personas/a/files/plain/b.md": strToU8("b") }, /"\/plain" is a file, not a folder/],
+  ];
+  for (const [files, message] of clashes) {
+    assert.throws(() => importPersonaZip(store, "work", zipSync({ ...ARCHIVE, ...files })), message);
+  }
+  assert.deepEqual(store.listNotes("work"), []);
+
+  writeFileSync(store.memoryPath("work"), "{");
+  assert.throws(() => importPersonaZip(store, "work", zipSync(ARCHIVE)), { code: "MEMORY_UNREADABLE" });
+  assert.equal(store.readInstructions("work"), "Mine.");
+  assert.throws(() => store.readFile("work", { path: "/x.md" }), /not found/);
 });

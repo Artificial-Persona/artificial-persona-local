@@ -751,9 +751,24 @@ export class LocalPersonaStore {
     };
   }
 
+  /** Where a file would be written. Throws if a folder is there, or a file stands where one of its folders should be. */
+  checkFileTarget(slug, filePath) {
+    const target = resolveConfinedPath(this.filesDir(slug), filePath);
+    if (existsSync(target.fullPath) && lstatSync(target.fullPath).isDirectory()) {
+      throw new Error(`Cannot overwrite folder "${target.virtualPath}" with a file.`);
+    }
+    for (let dir = path.posix.dirname(target.virtualPath); dir !== "/"; dir = path.posix.dirname(dir)) {
+      const { fullPath } = resolveConfinedPath(this.filesDir(slug), dir);
+      if (existsSync(fullPath) && !lstatSync(fullPath).isDirectory()) {
+        throw new Error(`Cannot save "${target.virtualPath}": "${dir}" is a file, not a folder.`);
+      }
+    }
+    return target;
+  }
+
   writeFile(slug, { path: filePath, content, contentBase64 } = {}) {
     this.requirePersona(slug);
-    const { virtualPath, fullPath } = resolveConfinedPath(this.filesDir(slug), filePath);
+    const { virtualPath, fullPath } = this.checkFileTarget(slug, filePath);
     let data;
     if (typeof contentBase64 === "string") {
       data = Buffer.from(contentBase64, "base64");
@@ -764,9 +779,6 @@ export class LocalPersonaStore {
     }
     if (data.length > MAX_FILE_BYTES) {
       throw new Error(`File exceeds maximum size of ${MAX_FILE_BYTES} bytes.`);
-    }
-    if (existsSync(fullPath) && lstatSync(fullPath).isDirectory()) {
-      throw new Error(`Cannot overwrite folder "${virtualPath}" with a file.`);
     }
     atomicWriteFile(fullPath, data);
     return {
