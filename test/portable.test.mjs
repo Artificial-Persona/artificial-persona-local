@@ -113,3 +113,56 @@ test("linkProject and unlinkProject preserve sibling MCP servers and write zero 
     rmSync(proj, { recursive: true, force: true });
   }
 });
+
+test("rejected archives leave no persona behind and never touch an existing target", async () => {
+  const { strToU8, zipSync } = await import("fflate");
+  const dir = mkdtempSync(path.join(os.tmpdir(), "ap-local-port-atomic-"));
+  try {
+    const store = new LocalPersonaStore(dir);
+    store.ensureStarterPersonas();
+    store.writeInstructions("work", "# Work\nOriginal instructions.");
+
+    const payload = {
+      "personas/work/files/AGENTS.md": strToU8("# Work\nImported instructions."),
+      "personas/work/files/notes.md": strToU8("hello"),
+    };
+
+    // Oversized entry count: rejected before the target persona is created.
+    const many = { ...payload };
+    for (let i = 0; i < 501; i++) many[`personas/work/files/f${i}.md`] = strToU8("x");
+    assert.throws(() => importPersonaZip(store, "oversized", zipSync(many)), /maximum of 500 entries/);
+    assert.equal(store.exists("oversized"), false);
+
+    // Bad manifest format: rejected, existing target untouched.
+    const badManifest = zipSync({
+      ...payload,
+      "manifest.json": strToU8(JSON.stringify({ format: "something-else/v9", part: 1, totalParts: 1 })),
+    });
+    assert.throws(() => importPersonaZip(store, "work", badManifest), /Unsupported archive format/);
+    assert.match(store.readInstructions("work"), /Original instructions/);
+
+    // Multi-part archive: rejected rather than imported as far as it gets.
+    const multiPart = zipSync({
+      ...payload,
+      "manifest.json": strToU8(
+        JSON.stringify({ format: "artificial-persona-export/v1", part: 1, totalParts: 3 })
+      ),
+    });
+    assert.throws(() => importPersonaZip(store, "partial", multiPart), /multi-part/);
+    assert.equal(store.exists("partial"), false);
+
+    // A valid manifest still imports exactly as before.
+    const good = zipSync({
+      ...payload,
+      "manifest.json": strToU8(
+        JSON.stringify({ format: "artificial-persona-export/v1", part: 1, totalParts: 1 })
+      ),
+    });
+    const res = importPersonaZip(store, "restored", good);
+    assert.equal(res.instructionsImported, true);
+    assert.equal(res.filesImported, 1);
+    assert.match(store.readInstructions("restored"), /Imported instructions/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
