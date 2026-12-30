@@ -68,7 +68,9 @@ Everything is plain, readable, Git-friendly files inside `~/.artificial-persona-
     │   ├── skills/
     │   │   └── <name>/SKILL.md # Portable Agent Skills
     │   ├── files/              # Persona workspace files
-    │   └── memory.json         # Private notes (artificial-persona.memory.v1)
+    │   ├── memory.json         # Private notes (artificial-persona.memory.v1)
+    │   ├── proposals.json      # Changes that wait for your approval
+    │   └── trash/              # What was deleted or replaced in the last 30 days
     └── personal/
         └── ...
 ```
@@ -85,14 +87,16 @@ Everything is plain, readable, Git-friendly files inside `~/.artificial-persona-
 | `ap-local personas rm <slug> --yes` | Delete a persona and its local folder |
 | `ap-local proposals <slug>` | Show changes to `AGENTS.md` and skills that wait for your approval |
 | `ap-local approve <slug> <id>` / `ap-local reject <slug> <id>` | Decide about one of them |
+| `ap-local trash <slug> [--empty --yes]` | Show what was deleted or replaced in the last 30 days, or delete it for good |
+| `ap-local restore <slug> <id>` | Put something from the trash back |
 | `ap-local token <slug> [--rotate]` | Print or rotate a persona's HTTP bearer token |
 | `ap-local link <slug> [--http] [--hooks] [--dry-run]` | Configure Claude Code, Cursor, and VS Code in the current project (add `--hooks` for Antigravity & Cursor lifecycle hooks) |
 | `ap-local hook <event> --persona <slug> [--format antigravity\|cursor\|claude]` | Run a local harness lifecycle hook (`session-start`, `pre-invocation`, `prompt-submit`, `stop`) using local instructions and notes |
 | `ap-local unlink [--dry-run]` | Remove local Artificial Persona config entries |
 | `ap-local export <slug> [-o FILE] [--memory-only]` | Export portable ZIP or `memory.json` |
-| `ap-local import <slug> <FILE>` | Import a portable ZIP or `memory.json` |
+| `ap-local import <slug> <FILE> [--trust]` | Import a portable ZIP or `memory.json`. In a persona that exists, `AGENTS.md` and skills wait for your approval unless you pass `--trust` |
 | `ap-local push <slug> [--server URL] [--token TOKEN] [--workspace ID] [--remote SLUG] [--dry-run] [--approval ID]` | Sync a local persona to Artificial Persona Cloud. New instructions and skills for a persona that exists there wait for its owner |
-| `ap-local pull <slug> [--server URL] [--token TOKEN] [--workspace ID] [--remote SLUG] [--dry-run]` | Pull instructions, skills, and notes from Artificial Persona Cloud. They replace your local versions: `--dry-run` shows which |
+| `ap-local pull <slug> [--server URL] [--token TOKEN] [--workspace ID] [--remote SLUG] [--dry-run] [--trust]` | Pull instructions, skills, and notes from Artificial Persona Cloud. In a persona that exists, `AGENTS.md` and skills wait for your approval unless you pass `--trust` |
 
 ## Memory provenance and conflicts
 
@@ -121,18 +125,39 @@ after a manual edit, saving stops with an error and the file is left as it is.
 
 ## Changes that wait for you
 
-`AGENTS.md` and skills steer every app connected to a persona. When an app wants
-to change one, the change waits until you approve it in the local dashboard or
-in a terminal:
+`AGENTS.md` and skills steer every app connected to a persona. When an app, an
+import or a pull wants to change one, the change waits until you approve it in
+the local dashboard or in a terminal:
 
 ```sh
 ap-local proposals work        # show what would change
 ap-local approve work <id>     # or: ap-local reject work <id>
 ```
 
+The id belongs to the exact text you were shown. If the text changes, the old id
+no longer approves anything. A persona that an import or a pull creates gets its
+content right away. For one that exists, pass `--trust` to do the same.
+
+Notes work differently. Any app can save one, and every app can find it with a
+search. At the start of a chat, apps see only the notes that you wrote in the
+dashboard or approved there. When an app changes a note you approved, it needs
+your approval again.
+
 To let apps change them directly, start with `--allow-instruction-writes`
 (`ap-local start` or `ap-local mcp`). This covers the MCP tools. An app that may
 edit files or run commands on your computer can still change these files itself.
+
+## Trash
+
+Files, folders, skills and notes that are deleted, and files, skills and
+`AGENTS.md` that are replaced, stay in the persona's trash for 30 days. You can
+restore them in the dashboard or with `ap-local trash work` and
+`ap-local restore work <id>`. The MCP tools can't restore or empty the trash.
+
+The trash holds up to 500 MB or 5,000 items for each persona. Beyond that, the
+oldest go first. Replaced notes are kept in the note's own history instead.
+Deleting a persona deletes its trash too. So if you delete something because it
+must be gone, empty the trash as well.
 
 ## Security defaults
 
@@ -144,16 +169,16 @@ edit files or run commands on your computer can still change these files itself.
 
 ### What personas do not protect against
 
-Personas keep contexts apart for apps that use the MCP server. They are not a
-wall between programs. An app that may read files or run commands under your
+Personas keep contexts apart for apps that go through Artificial Persona. They
+are not a wall between programs. An app that may read files or run commands under your
 account, as most coding agents can, is able to read and change every persona's
 folder and `config.json` with its tokens.
 
 If one agent must not reach another persona's data, run it under a separate
 account or in a container that has no access to `~/.artificial-persona-local`,
-or block that folder in the app's own sandbox settings. The same goes for
-imports: `ap-local import` and `ap-local pull` replace `AGENTS.md` and skills
-without asking, so use them only with archives and workspaces you trust.
+or block that folder in the app's own sandbox settings. An import or a pull can
+also bring files and notes, which apps can read right away: use only archives
+and workspaces you trust.
 
 See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 

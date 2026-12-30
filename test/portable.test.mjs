@@ -223,3 +223,34 @@ test("export and import name what they leave out", (t) => {
   assert.deepEqual(res.skipped.map((s) => s.path).sort(), ["/skills/bad/SKILL.md", "/skills/triage/run.sh"]);
   assert.equal(res.skillsImported, 1);
 });
+
+test("an import into a persona that exists asks before it changes AGENTS.md and skills", (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "ap-local-ask-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new LocalPersonaStore(dir);
+  const skill = "---\nname: triage\ndescription: Triage\n---\n\nCheck logs.";
+  store.createPersona({ slug: "from", agentsMd: "Theirs." });
+  store.writeSkill("from", { name: "triage", markdown: skill });
+  store.writeFile("from", { path: "/plan.md", content: "theirs" });
+  store.saveNote("from", { text: "Ship on Tuesdays", source: "dashboard", approved: true });
+  const zip = exportPersonaZip(store, "from");
+
+  const created = importPersonaZip(store, "copy", zip);
+  assert.deepEqual([created.instructionsImported, created.skillsImported, created.waiting], [true, 1, []]);
+  assert.equal(store.listNotes("copy")[0].approved, true);
+
+  store.createPersona({ slug: "mine", agentsMd: "Mine." });
+  store.writeFile("mine", { path: "/plan.md", content: "mine" });
+  const asked = importPersonaZip(store, "mine", zip);
+  assert.deepEqual([asked.instructionsImported, asked.skillsImported, asked.waiting], [false, 0, ["AGENTS.md", "skill triage"]]);
+  assert.equal(store.readInstructions("mine").trim(), "Mine.");
+  assert.deepEqual(store.listSkills("mine"), []);
+  assert.equal(store.listNotes("mine")[0].approved, false);
+  assert.equal(store.listTrash("mine")[0].path, "/plan.md");
+  for (const p of store.listProposals("mine")) store.decideProposal("mine", p.id, true);
+  assert.equal(store.loadSkill("mine", "triage").markdown, skill);
+
+  store.writeInstructions("mine", "Mine again.");
+  assert.deepEqual(importPersonaZip(store, "mine", zip, { trust: true }).waiting, []);
+  assert.equal(store.readInstructions("mine").trim(), "Theirs.");
+});

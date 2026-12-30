@@ -79,6 +79,7 @@
           <button class="tab" data-tab="notes" role="tab" type="button">Notes</button>
           <button class="tab" data-tab="skills" role="tab" type="button">Skills</button>
           <button class="tab" data-tab="files" role="tab" type="button">Files</button>
+          <button class="tab" data-tab="trash" role="tab" type="button">Trash</button>
           <button class="tab" data-tab="connect" role="tab" type="button">Connect</button>
         </div>
 
@@ -87,7 +88,7 @@
         <section id="proposals" class="card stack proposals hidden" aria-labelledby="proposals-title">
           <div>
             <h2 id="proposals-title">Waiting for your approval</h2>
-            <p class="muted small">An app asked for these changes. Every app connected to this persona would follow them.</p>
+            <p class="muted small">Every app connected to this persona would follow these changes. Approve only what you want them to do.</p>
           </div>
           <div id="proposals-list" class="stack"></div>
         </section>
@@ -157,6 +158,10 @@
             </div>
           </form>
 
+          <div id="notes-waiting" class="card row-actions between hidden">
+            <p id="notes-waiting-text" class="small"></p>
+            <button id="btn-approve-notes" class="btn btn-sm" type="button">Approve all shown</button>
+          </div>
           <div id="notes-list" class="stack"></div>
         </section>
 
@@ -204,6 +209,17 @@
               <textarea id="file-editor" class="code-area" spellcheck="false" placeholder="File contents..."></textarea>
             </div>
           </div>
+        </section>
+
+        <section id="tab-trash" class="panel hidden">
+          <div class="panel-header">
+            <div>
+              <h2>Trash</h2>
+              <p class="muted small">Deleted and replaced files, skills, notes and instructions stay here for 30 days. Apps can’t restore or remove them here.</p>
+            </div>
+            <button id="btn-empty-trash" class="btn btn-sm btn-danger" type="button">Empty trash</button>
+          </div>
+          <div id="trash-list" class="stack"></div>
         </section>
 
         <section id="tab-connect" class="panel hidden">

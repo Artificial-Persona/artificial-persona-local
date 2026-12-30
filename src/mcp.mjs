@@ -6,6 +6,7 @@ import {
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { VERSION } from "./config.mjs";
+import { TRASH_DAYS } from "./trash.mjs";
 import { inertFrames } from "./frame.mjs";
 import { isStoreError, VALID_NOTE_KINDS } from "./store.mjs";
 import { normalizeVirtualPath } from "./fs-safe.mjs";
@@ -197,7 +198,7 @@ function buildToolDefinitions(readOnly, allowInstructionWrites) {
     {
       name: "persona_delete_file",
       title: "Delete a file or folder",
-      description: "Delete a file or folder from this persona's workspace. Repeat path in confirm.",
+      description: "Delete a file or folder from this persona's workspace. Repeat path in confirm. Only the owner can bring it back, for 30 days.",
       annotations: DESTRUCTIVE,
       inputSchema: {
         type: "object",
@@ -299,6 +300,8 @@ function buildOpeningInstructions(store, slug, readOnly) {
   return parts.join("\n\n");
 }
 
+const IN_TRASH = `The owner can bring this back from the trash for ${TRASH_DAYS} days, in the local dashboard or with "ap-local trash".`;
+
 function jsonText(value) {
   return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
 }
@@ -399,7 +402,7 @@ export function createPersonaMcpServer(store, slug, { readOnly = false, allowIns
           return jsonText(store.getNoteHistory(slug, { id: args.id, key: args.key }));
 
         case "persona_forget_memory":
-          return jsonText(store.forgetNote(slug, { id: args.id, key: args.key }));
+          return jsonText({ ...store.forgetNote(slug, { id: args.id, key: args.key }), message: IN_TRASH });
 
         case "persona_list_files":
           return jsonText(
@@ -437,7 +440,7 @@ export function createPersonaMcpServer(store, slug, { readOnly = false, allowIns
           if (!normPath || normPath !== normConfirm) {
             return errorText("Confirmation failed: confirm must exactly match path.");
           }
-          return jsonText(store.deleteFile(slug, normPath));
+          return jsonText({ ...store.deleteFile(slug, normPath), message: IN_TRASH });
         }
 
         case "persona_search_files":

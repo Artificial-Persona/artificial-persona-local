@@ -7,6 +7,7 @@ const state = {
   activeSkill: null,
   activeFile: null,
   savedInstructions: "",
+  waitingNotes: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -174,6 +175,9 @@ function proposalCard(slug, p) {
 
   const title = document.createElement("strong");
   title.textContent = p.title;
+  const from = document.createElement("span");
+  from.className = "muted small";
+  from.textContent = { import: "From an archive you imported.", pull: "Pulled from Artificial Persona Cloud." }[p.from] || "An app asked for this.";
   const diff = document.createElement("pre");
   diff.className = "snippet diff";
   diff.tabIndex = 0;
@@ -201,11 +205,11 @@ function proposalCard(slug, p) {
   if (p.outdated) {
     const note = document.createElement("span");
     note.className = "muted small";
-    note.textContent = "The file changed after this was proposed. Reject it and ask the app to propose it again.";
+    note.textContent = "The file changed after this was proposed. Reject it, then have it proposed again.";
     actions.append(note);
   }
 
-  card.append(title, diff, actions);
+  card.append(title, from, diff, actions);
   return card;
 }
 
@@ -233,7 +237,65 @@ async function refreshActiveTab() {
   else if (state.activeTab === "notes") await loadNotes();
   else if (state.activeTab === "skills") await loadSkills();
   else if (state.activeTab === "files") await loadFiles();
+  else if (state.activeTab === "trash") await loadTrash();
   else if (state.activeTab === "connect") await loadConnect();
+}
+
+const personaUrl = (what) => `/api/personas/${encodeURIComponent(state.activeSlug)}/${what}`;
+
+async function approveNotes(notes) {
+  const shown = notes.map(({ id, revision }) => ({ id, revision }));
+  const { approved } = await api(personaUrl("notes/approve"), { method: "POST", body: JSON.stringify({ notes: shown }) });
+  showToast(
+    approved === shown.length
+      ? `Approved ${approved} ${approved === 1 ? "note" : "notes"}.`
+      : `Approved ${approved} of ${shown.length}. The others changed in the meantime: read them again.`,
+    approved !== shown.length
+  );
+  await loadNotes();
+}
+
+async function loadTrash() {
+  const slug = state.activeSlug;
+  const { entries } = await api(personaUrl("trash"));
+  if (slug !== state.activeSlug) return;
+  $("btn-empty-trash").disabled = entries.length === 0;
+  const empty = document.createElement("div");
+  empty.className = "muted small";
+  empty.textContent = "The trash is empty.";
+  $("trash-list").replaceChildren(...(entries.length ? entries.map(trashCard) : [empty]));
+}
+
+function trashCard(entry) {
+  const card = document.createElement("div");
+  card.className = "note-card";
+  const what = document.createElement("div");
+  const name = document.createElement("div");
+  name.className = "trash-name";
+  name.textContent = entry.path;
+  const when = document.createElement("div");
+  when.className = "muted small";
+  const area = { files: entry.folder ? "Folder" : "File", skills: "Skill", notes: "Note", instructions: "Instructions" }[entry.area];
+  const date = (ms) => new Date(ms).toLocaleString();
+  when.textContent = `${area}, ${entry.reason} ${date(entry.deletedAt)}. Removed for good ${date(entry.expiresAt)}.`;
+  what.append(name, when);
+
+  const restore = document.createElement("button");
+  restore.type = "button";
+  restore.className = "btn btn-sm";
+  restore.textContent = "Restore";
+  restore.setAttribute("aria-label", `Restore ${entry.path}`);
+  restore.addEventListener("click", async () => {
+    try {
+      await api(personaUrl(`trash/${encodeURIComponent(entry.id)}/restore`), { method: "POST" });
+      showToast(`Restored ${entry.path}.`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+    await loadTrash().catch((err) => showToast(err.message, true));
+  });
+  card.append(what, restore);
+  return card;
 }
 
 async function loadInstructions() {
@@ -262,6 +324,12 @@ async function loadNotes() {
   const { notes } = await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/notes${qs}`);
   const list = $("notes-list");
   list.replaceChildren();
+  state.waitingNotes = notes.filter((n) => !n.approved);
+  const waiting = state.waitingNotes.length;
+  $("notes-waiting").classList.toggle("hidden", waiting === 0);
+  $("notes-waiting-text").textContent =
+    `${waiting} ${waiting === 1 ? "note" : "notes"} saved by apps or imported. ` +
+    "Apps find these only when they search. Approve the ones every app should see when a chat starts.";
 
   if (notes.length === 0) {
     const empty = document.createElement("div");
@@ -278,6 +346,12 @@ async function loadNotes() {
     const body = document.createElement("div");
     const badges = document.createElement("div");
     badges.className = "note-badges";
+    if (!n.approved) {
+      const b = document.createElement("span");
+      b.className = "badge badge-pin";
+      b.textContent = "not approved";
+      badges.appendChild(b);
+    }
     if (n.pinned) {
       const b = document.createElement("span");
       b.className = "badge badge-pin";
@@ -303,14 +377,25 @@ async function loadNotes() {
         await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/notes/${encodeURIComponent(n.id)}`, {
           method: "DELETE",
         });
-        showToast("Note deleted.");
+        showToast("Note moved to the trash.");
         await loadNotes();
       } catch (err) {
         showToast(err.message, true);
       }
     });
 
-    card.append(body, del);
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+    if (!n.approved) {
+      const ok = document.createElement("button");
+      ok.type = "button";
+      ok.className = "btn btn-sm";
+      ok.textContent = "Approve";
+      ok.addEventListener("click", () => approveNotes([n]).catch((err) => showToast(err.message, true)));
+      actions.append(ok);
+    }
+    actions.append(del);
+    card.append(body, actions);
     list.appendChild(card);
   }
 }
@@ -516,6 +601,21 @@ $("note-form").addEventListener("submit", async (e) => {
   }
 });
 
+$("btn-approve-notes").addEventListener("click", () => {
+  approveNotes(state.waitingNotes).catch((err) => showToast(err.message, true));
+});
+
+$("btn-empty-trash").addEventListener("click", async () => {
+  if (!confirm("Delete everything in this persona's trash for good?")) return;
+  try {
+    const { removed } = await api(personaUrl("trash"), { method: "DELETE" });
+    showToast(`Deleted ${removed} for good.`);
+    await loadTrash();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
 $("input-import-memory").addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
   if (!file || !state.activeSlug) return;
@@ -569,7 +669,7 @@ $("btn-delete-skill").addEventListener("click", async () => {
       method: "DELETE",
     });
     state.activeSkill = null;
-    showToast(`Deleted skill "${name}".`);
+    showToast(`Moved skill "${name}" to the trash.`);
     await loadSkills();
   } catch (err) {
     showToast(err.message, true);
@@ -610,7 +710,7 @@ $("btn-delete-file").addEventListener("click", async () => {
       method: "DELETE",
     });
     state.activeFile = null;
-    showToast(`Deleted ${filePath}.`);
+    showToast(`Moved ${filePath} to the trash.`);
     await loadFiles();
   } catch (err) {
     showToast(err.message, true);

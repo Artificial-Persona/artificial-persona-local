@@ -50,7 +50,7 @@ test("runLocalHook emits valid Antigravity protojson, debounces PreInvocation, a
     const store = new LocalPersonaStore(dataDir);
     store.ensureStarterPersonas();
     store.writeInstructions("work", "# Work Rules\nAlways use pnpm.");
-    store.saveNote("work", { text: "Database migrated to Postgres 17.", kind: "decision", pinned: true });
+    store.saveNote("work", { text: "Database migrated to Postgres 17.", kind: "decision", pinned: true, approved: true });
 
     const startOut = JSON.parse(
       runLocalHook(store, {

@@ -124,6 +124,18 @@ test("ap-local pull fetches instructions, whole skills and notes, and names what
   const dry = await pullPersonaFromCloud(store, "cloud-work", { ...options, dryRun: true });
   assert.deepEqual(dry.replaces, ["AGENTS.md"]);
   assert.equal(store.readInstructions("cloud-work"), "Mine.");
+
+  // A real one asks first, and the notes it brings are not shown to every app.
+  store.deleteSkill("cloud-work", "ops/triage");
+  store.forgetNote("cloud-work", { id: note.id });
+  const asked = await pullPersonaFromCloud(store, "cloud-work", options);
+  assert.deepEqual([asked.instructionsPulled, asked.skillsPulled, asked.waiting], [false, 0, ["AGENTS.md", "skill ops/triage"]]);
+  assert.equal(store.readInstructions("cloud-work"), "Mine.");
+  assert.deepEqual(store.listProposals("cloud-work").map((p) => p.from), ["pull", "pull"]);
+  assert.deepEqual(store.listNotes("cloud-work").map((n) => [n.topic, n.approved]).sort(), [["compliance", false], ["x", true]]);
+  assert.deepEqual((await pullPersonaFromCloud(store, "cloud-work", { ...options, trust: true })).waiting, []);
+  assert.match(store.readInstructions("cloud-work"), /Always cite sources/);
+
   await pullPersonaFromCloud(store, "never-made", { ...options, dryRun: true });
   assert.equal(store.exists("never-made"), false);
 });

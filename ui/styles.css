@@ -353,6 +353,20 @@ input:focus, select:focus, textarea:focus {
   padding: 12px 14px;
 }
 
+.note-card > :first-child,
+.trash-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#notes-waiting p {
+  margin: 0;
+}
+
+#notes-waiting .btn {
+  flex-shrink: 0;
+}
+
 .note-badges {
   display: flex;
   gap: 6px;
