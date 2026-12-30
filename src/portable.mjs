@@ -96,8 +96,10 @@ export function exportMemoryJson(store, slug) {
  * than the existing note's). A stale or undated copy is reported as a
  * conflict and never silently overwrites newer memory. Applied updates
  * preserve the superseded revision in the note's history.
+ *
+ * Unless the archive is trusted, apps don't see its notes at the start of a session until the owner approves them.
  */
-export function importMemoryJson(store, slug, payload) {
+export function importMemoryJson(store, slug, payload, { trust = false } = {}) {
   store.requirePersona(slug);
   const notes = Array.isArray(payload?.notes)
     ? payload.notes
@@ -106,10 +108,10 @@ export function importMemoryJson(store, slug, payload) {
       : null;
   if (!notes) throw new Error("Expected a JSON object with a notes array.");
   // One lock for the whole import: a note saved halfway through can't slip past the conflict check.
-  return store.locked(slug, () => importNotes(store, slug, notes));
+  return store.locked(slug, () => importNotes(store, slug, notes, trust));
 }
 
-function importNotes(store, slug, notes) {
+function importNotes(store, slug, notes, trust) {
   const existing = store.listNotes(slug, { includeExpired: true });
   const existingTexts = new Set(existing.map((n) => n.text.trim()));
   const existingByKey = new Map(existing.filter((n) => n.key).map((n) => [n.key, n]));
@@ -166,6 +168,7 @@ function importNotes(store, slug, notes) {
         createdAt: Number(item?.createdAt) || null,
         updatedAt: Number(item?.updatedAt) || null,
         expiresAt: item?.expiresAt ?? null,
+        approved: trust,
       });
       if (res.status === "updated") updated++;
       else if (res.status === "unchanged") skipped++;
@@ -288,29 +291,50 @@ function checkManifest(json) {
  *
  * Everything that can be checked is checked before the first write, so an archive
  * that is refused creates no persona and changes nothing in an existing one.
+ *
+ * In a persona that exists already, AGENTS.md and skills wait for the owner unless the archive is trusted.
  */
-export function importPersonaZip(store, targetSlug, zipBytes) {
+export function importPersonaZip(store, targetSlug, zipBytes, { trust = false } = {}) {
   const plan = planImport(zipBytes);
   const isNew = !store.exists(targetSlug);
   if (isNew) store.createPersona({ slug: targetSlug, displayName: targetSlug });
   try {
-    return store.locked(targetSlug, () => applyImport(store, targetSlug, plan));
+    return store.locked(targetSlug, () => applyImport(store, targetSlug, plan, trust || isNew));
   } catch (err) {
     if (isNew) store.deletePersona(targetSlug);
     throw err;
   }
 }
 
-function applyImport(store, slug, plan) {
+/**
+ * Saves AGENTS.md and skills that came from outside. They steer every connected app, so unless they are trusted
+ * they wait for the owner: those are in `waiting`, and their function returns false.
+ */
+export function steeringWriter(store, slug, { trust, from }) {
+  const waiting = [];
+  const settled = (name, { status }) => {
+    if (status !== "waiting_for_owner") return true;
+    waiting.push(name);
+    return false;
+  };
+  return {
+    waiting,
+    instructions: (markdown) =>
+      settled("AGENTS.md", trust ? store.writeInstructions(slug, markdown) : store.proposeInstructions(slug, markdown, from)),
+    skill: (skill) => settled(`skill ${skill.name}`, trust ? store.writeSkill(slug, skill) : store.proposeSkill(slug, skill, from)),
+  };
+}
+
+function applyImport(store, slug, plan, trust) {
   for (const file of plan.files.keys()) store.checkFileTarget(slug, file);
   if (plan.memories.length > 0) store.listNotes(slug); // Throws if the notes can't be read.
 
-  if (plan.instructions !== null) store.writeInstructions(slug, plan.instructions);
+  const save = steeringWriter(store, slug, { trust, from: "import" });
+  if (plan.instructions !== null) save.instructions(plan.instructions);
   let skillsImported = 0;
   for (const skill of plan.skills) {
     try {
-      store.writeSkill(slug, skill);
-      skillsImported++;
+      if (save.skill(skill)) skillsImported++;
     } catch (err) {
       if (isStoreError(err)) throw err;
       plan.skipped.push({ path: `/skills/${skill.name}/SKILL.md`, reason: err.message });
@@ -322,7 +346,7 @@ function applyImport(store, slug, plan) {
   const memory = { imported: 0, updated: 0, skipped: 0, conflicts: 0, conflictDetails: [] };
   for (const payload of plan.memories) {
     try {
-      const res = importMemoryJson(store, slug, payload);
+      const res = importMemoryJson(store, slug, payload, { trust });
       for (const key of ["imported", "updated", "skipped", "conflicts"]) memory[key] += res[key];
       memory.conflictDetails.push(...res.conflictDetails);
     } catch (err) {
@@ -333,8 +357,9 @@ function applyImport(store, slug, plan) {
 
   return {
     slug,
-    instructionsImported: plan.instructions !== null,
+    instructionsImported: plan.instructions !== null && !save.waiting.includes("AGENTS.md"),
     skillsImported,
+    waiting: save.waiting,
     filesImported: plan.files.size,
     memory,
     skipped: plan.skipped,

@@ -23,6 +23,9 @@ import {
 import { pullPersonaFromCloud, pushPersonaToCloud } from "./src/sync.mjs";
 import { LocalPersonaStore } from "./src/store.mjs";
 
+/** These never take a value, so "import --trust work persona.zip" doesn't take "work" for one. */
+const SWITCHES = ["trust", "dry-run", "empty", "yes"];
+
 function parseArgs(argv) {
   const positional = [];
   const flags = {};
@@ -39,7 +42,7 @@ function parseArgs(argv) {
       } else {
         const key = arg.slice(2);
         const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith("-")) {
+        if (next !== undefined && !next.startsWith("-") && !SWITCHES.includes(key)) {
           flags[key] = next;
           i++;
         } else {
@@ -79,9 +82,13 @@ Usage:
     --read-only                            Expose read-only MCP tools only
     --allow-instruction-writes             Let this app change AGENTS.md and skills without your approval
 
-  ap-local proposals <slug>                Show changes to AGENTS.md and skills that apps asked for
+  ap-local proposals <slug>                Show changes to AGENTS.md and skills that wait for you
   ap-local approve <slug> <id>             Apply one of them
   ap-local reject <slug> <id>              Discard one of them
+
+  ap-local trash <slug>                    Show what was deleted or replaced in the last 30 days
+    --empty --yes                          Delete it for good
+  ap-local restore <slug> <id>             Put something from the trash back
 
   ap-local personas list                   List local personas
   ap-local personas create <slug>          Create a persona (--name, --tagline)
@@ -102,7 +109,9 @@ Usage:
   ap-local unlink [--dir <path>]           Remove local Artificial Persona entries
 
   ap-local export <slug> [-o FILE]         Export persona as portable ZIP (or --memory-only JSON)
-  ap-local import <slug> <FILE>            Import a portable ZIP or memory.json file
+  ap-local import <slug> <FILE>            Import a portable ZIP or memory.json file. In a persona that exists,
+                                           AGENTS.md and skills wait for your approval
+    --trust                                Apply them right away
   ap-local push <slug> [options]           Sync a local persona to Artificial Persona Cloud
     --server <url>                         Cloud base URL (default: https://artificialpersona.org)
     --token <token>                        Admin API key (or set AP_CLOUD_TOKEN)
@@ -111,7 +120,9 @@ Usage:
     --dry-run                              Preview cloud sync plan without applying
     --approval <id>                        Finish a push after the owner approved it in the dashboard
   ap-local pull <slug> [options]           Pull instructions, skills & notes from Cloud into local folder
-    --dry-run                              Show what would be replaced without changing anything
+                                           In a persona that exists, AGENTS.md and skills wait for your approval
+    --trust                                Apply them right away
+    --dry-run                              Show what would change without changing anything
 `);
 }
 
@@ -141,6 +152,12 @@ function printSkipped(skipped, verb) {
   for (const { path: what, reason } of skipped) console.log(printable(`  ${what}: ${reason}`));
 }
 
+function printWaiting(slug, waiting) {
+  if (waiting.length === 0) return;
+  console.log(printable(`Waiting for your approval: ${waiting.join(", ")}`));
+  console.log(`Look at them in the dashboard or with "ap-local proposals ${slug}". Apps go on with the old versions until then.`);
+}
+
 async function main() {
   const { positional, flags } = parseArgs(process.argv.slice(2));
   const command = positional[0];
@@ -153,6 +170,7 @@ async function main() {
   const dataDir = flags["data-dir"] ? path.resolve(String(flags["data-dir"])) : defaultDataDir();
   const store = new LocalPersonaStore(dataDir);
   store.ensureStarterPersonas();
+  store.cleanTrash();
 
   switch (command) {
     case "start": {
@@ -201,6 +219,7 @@ async function main() {
         console.log(`Run "ap-local token <slug>" or open the Web UI to copy a persona's token.`);
       }
 
+      setInterval(() => store.cleanTrash(), 86_400_000).unref();
       const shutdown = () => {
         server.close(() => process.exit(0));
       };
@@ -291,6 +310,31 @@ async function main() {
       return;
     }
 
+    case "trash": {
+      const slug = positional[1];
+      if (!slug) throw new Error("Usage: ap-local trash <slug> [--empty --yes]");
+      if (flags.empty === true) {
+        if (flags.yes !== true) throw new Error(`Pass --yes to delete everything in the trash of "${slug}" for good.`);
+        console.log(`Deleted ${store.emptyTrash(slug).removed} item(s) for good.`);
+        return;
+      }
+      const entries = store.listTrash(slug);
+      if (entries.length === 0) console.log("The trash is empty.");
+      for (const e of entries) {
+        const label = { files: e.folder ? "folder" : "file", skills: "skill", notes: "note" }[e.area] ?? e.area;
+        console.log(printable(`${new Date(e.deletedAt).toLocaleString()}  ${e.reason} ${label}: ${e.path}`));
+        console.log(`  ap-local restore ${slug} ${e.id}`);
+      }
+      return;
+    }
+
+    case "restore": {
+      const [, slug, id] = positional;
+      if (!slug || !id) throw new Error("Usage: ap-local restore <slug> <id>");
+      console.log(printable(`Restored ${store.restoreFromTrash(slug, id).restored}.`));
+      return;
+    }
+
     case "token": {
       const slug = positional[1];
       if (!slug) throw new Error("Usage: ap-local token <slug> [--rotate]");
@@ -376,11 +420,14 @@ async function main() {
     case "import": {
       const slug = positional[1];
       const file = positional[2];
-      if (!slug || !file) throw new Error("Usage: ap-local import <slug> <file.zip|memory.json>");
+      if (!slug || !file) throw new Error("Usage: ap-local import <slug> <file.zip|memory.json> [--trust]");
+      const trust = flags.trust === true;
       const raw = readFileSync(file);
       if (file.toLowerCase().endsWith(".json")) {
-        if (!store.exists(slug)) store.createPersona({ slug, displayName: slug });
-        const res = importMemoryJson(store, slug, JSON.parse(raw.toString("utf8")));
+        const payload = JSON.parse(raw.toString("utf8"));
+        const isNew = !store.exists(slug);
+        if (isNew) store.createPersona({ slug, displayName: slug });
+        const res = importMemoryJson(store, slug, payload, { trust: trust || isNew });
         console.log(
           `Imported into "${slug}": ${res.imported} added, ${res.updated} updated, ${res.skipped} skipped, ${res.conflicts} conflict(s) not overwritten.`
         );
@@ -389,10 +436,11 @@ async function main() {
         }
         return;
       }
-      const res = importPersonaZip(store, slug, raw);
+      const res = importPersonaZip(store, slug, raw, { trust });
       console.log(
         `Imported archive into "${slug}": instructions=${res.instructionsImported}, skills=${res.skillsImported}, files=${res.filesImported}, notes=${res.memory.imported + res.memory.updated}, conflicts=${res.memory.conflicts} not overwritten.`
       );
+      printWaiting(slug, res.waiting);
       printSkipped(res.skipped, "imported");
       return;
     }
@@ -433,11 +481,15 @@ async function main() {
         workspace: typeof flags.workspace === "string" ? flags.workspace : null,
         remoteSlug: typeof flags.remote === "string" ? flags.remote : slug,
         dryRun: flags["dry-run"] === true,
+        trust: flags.trust === true,
       });
       console.log(
         `${res.dryRun ? "Dry run, nothing was changed. Would pull" : "Pulled"} "${slug}" from cloud: instructions=${res.instructionsPulled}, skills=${res.skillsPulled}, notes=${res.notesPulled}.`
       );
-      if (res.replaces.length) console.log(`${res.dryRun ? "Would replace" : "Replaced"} your version of: ${res.replaces.join(", ")}`);
+      const verb = res.dryRun ? (flags.trust ? "Would replace" : "Would ask you before replacing") : "Replaced";
+      const replaced = res.replaces.filter((name) => !res.waiting?.includes(name));
+      if (replaced.length) console.log(printable(`${verb} your version of: ${replaced.join(", ")}`));
+      printWaiting(slug, res.waiting ?? []);
       printSkipped(res.skipped, "pulled");
       return;
     }

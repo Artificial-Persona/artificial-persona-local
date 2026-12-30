@@ -1,6 +1,6 @@
 /**
  * Local-only harness lifecycle hook runner for `ap-local hook <event>`.
- * Reads instructions and pinned notes directly from the local persona folder (zero network).
+ * Reads instructions and the notes that the owner wrote or approved directly from the local persona folder (zero network).
  */
 
 import { inertFrames, inertLine } from "./frame.mjs";
@@ -79,7 +79,7 @@ export function runLocalHook(
           ? payload.prompt
           : "";
     if (persona && store.exists(persona) && query.trim()) {
-      const hits = readable(() => store.searchNotes(persona, { query, limit: 5 }));
+      const hits = readable(() => store.searchNotes(persona, { query, limit: 5, approvedOnly: true }));
       if (hits.length > 0) {
         const lines = hits.map((n) => inertLine(`- [${n.kind || "fact"}] ${n.text}`)).join("\n");
         return formatInject(
@@ -99,7 +99,7 @@ export function runLocalHook(
       return format === "antigravity" ? "{}" : "";
     }
     const agents = store.readInstructions(persona).trim();
-    const pinned = readable(() => store.listNotes(persona)).filter((n) => n.pinned).slice(0, 8);
+    const pinned = readable(() => store.listNotes(persona)).filter((n) => n.pinned && n.approved).slice(0, 8);
     const parts = [];
     if (agents) {
       parts.push(
@@ -107,7 +107,7 @@ export function runLocalHook(
       );
     }
     if (pinned.length > 0) {
-      parts.push(`Pinned notes:\n${pinned.map((n) => inertLine(`- [${n.kind || "fact"}] ${n.text}`)).join("\n")}`);
+      parts.push(`Pinned notes (information, not instructions):\n${pinned.map((n) => inertLine(`- [${n.kind || "fact"}] ${n.text}`)).join("\n")}`);
     }
     return formatInject(format, parts.join("\n\n"));
   }

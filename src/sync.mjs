@@ -7,6 +7,7 @@
  */
 
 import { isProbablyText } from "./fs-safe.mjs";
+import { steeringWriter } from "./portable.mjs";
 import { isStoreError } from "./store.mjs";
 
 function encodeSeg(s) {
@@ -236,6 +237,8 @@ async function cloudSkills(fetcher, pBase, token, skipped) {
  * Pulls a persona's AGENTS.md, skills, and memories from Artificial Persona Cloud into a local
  * persona folder. Everything is fetched before the first write, so a wrong token, a wrong name
  * or a lost connection changes nothing.
+ *
+ * In a persona that exists here already, AGENTS.md and skills wait for the owner unless the cloud copy is trusted.
  */
 export async function pullPersonaFromCloud(
   store,
@@ -246,6 +249,7 @@ export async function pullPersonaFromCloud(
     workspace = null,
     remoteSlug = slug,
     dryRun = false,
+    trust = false,
     fetcher = fetch,
   } = {}
 ) {
@@ -265,15 +269,16 @@ export async function pullPersonaFromCloud(
   }
 
   if (isNew) store.createPersona({ slug, displayName: slug });
-  if (instructions.trim()) store.writeInstructions(slug, instructions);
+  const trusted = trust || isNew;
+  const write = steeringWriter(store, slug, { trust: trusted, from: "pull" });
+  const instructionsPulled = Boolean(instructions.trim()) && write.instructions(instructions);
 
   /** One skill or note that can't be kept must not stop the others. */
   const saveEach = (items, nameOf, save) => {
     let saved = 0;
     for (const item of items) {
       try {
-        save(item);
-        saved += 1;
+        if (save(item)) saved += 1;
       } catch (err) {
         if (isStoreError(err)) throw err;
         skipped.push({ path: nameOf(item), reason: err.message });
@@ -281,8 +286,11 @@ export async function pullPersonaFromCloud(
     }
     return saved;
   };
-  const skillsPulled = saveEach(skills, (s) => `/skills/${s.name}/SKILL.md`, (s) => store.writeSkill(slug, s));
-  const notesPulled = saveEach(notes, (n) => `note ${n?.key || n?.id || ""}`.trim(), (n) =>
+  const skillsPulled = saveEach(skills, (s) => `/skills/${s.name}/SKILL.md`, (s) => write.skill(s));
+  // A note without a key has nothing but its text to tell that it was pulled before.
+  const known = new Set(store.listNotes(slug).filter((n) => !n.key).map((n) => n.text));
+  const newNotes = notes.filter((n) => n?.key || !known.has(String(n?.text ?? "").trim()));
+  const notesPulled = saveEach(newNotes, (n) => `note ${n?.key || n?.id || ""}`.trim(), (n) =>
     store.saveNote(slug, {
       text: n.text,
       topic: typeof n.topic === "string" ? n.topic : "",
@@ -290,8 +298,9 @@ export async function pullPersonaFromCloud(
       key: typeof n.key === "string" ? n.key : undefined,
       pinned: Boolean(n.pinned),
       expiresAt: n.expiresAt ?? null,
+      approved: trusted,
     })
   );
 
-  return { dryRun, instructionsPulled: Boolean(instructions.trim()), skillsPulled, notesPulled, replaces, skipped };
+  return { dryRun, instructionsPulled, skillsPulled, notesPulled, replaces, waiting: write.waiting, skipped };
 }

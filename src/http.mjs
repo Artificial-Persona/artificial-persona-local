@@ -344,8 +344,11 @@ export function createLocalHttpServer(
             return sendJson(
               res,
               201,
-              store.saveNote(slug, { ...body, source: "dashboard" })
+              store.saveNote(slug, { ...body, source: "dashboard", approved: true })
             );
+          }
+          if (sub === "notes/approve" && req.method === "POST") {
+            return sendJson(res, 200, store.approveNotes(slug, (await readJsonBody(req)).notes));
           }
           const noteDelMatch = /^notes\/([^/]+)$/.exec(sub);
           if (noteDelMatch && req.method === "DELETE") {
@@ -384,6 +387,17 @@ export function createLocalHttpServer(
           if (sub === "files" && req.method === "DELETE") {
             const filePath = url.searchParams.get("path") || "";
             return sendJson(res, 200, store.deleteFile(slug, filePath));
+          }
+
+          if (sub === "trash" && req.method === "GET") {
+            return sendJson(res, 200, { entries: store.listTrash(slug) });
+          }
+          if (sub === "trash" && req.method === "DELETE") {
+            return sendJson(res, 200, store.emptyTrash(slug));
+          }
+          const restoreMatch = /^trash\/([^/]+)\/restore$/.exec(sub);
+          if (restoreMatch && req.method === "POST") {
+            return sendJson(res, 200, store.restoreFromTrash(slug, decodeSegment(restoreMatch[1])));
           }
 
           if (sub === "export.zip" && req.method === "GET") {
