@@ -1,6 +1,6 @@
 {
   "name": "@artificial-persona/local",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local-first, open-source MCP persona server for solo developers. Share AGENTS.md instructions, SKILL.md skills, files, and private notes across Claude Code, Cursor, VS Code, and Codex on your own machine.",
   "license": "MIT",
   "type": "module",

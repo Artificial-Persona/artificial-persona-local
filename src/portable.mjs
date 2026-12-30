@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { normalizeVirtualPath } from "./fs-safe.mjs";
-import { containsObviousSecret, MAX_FILE_BYTES, MEMORY_FORMAT } from "./store.mjs";
+import { containsObviousSecret, isStoreError, MAX_FILE_BYTES, MEMORY_FORMAT } from "./store.mjs";
 
 const EXPORT_FORMAT = "artificial-persona-export/v1";
 const MAX_IMPORT_FILES = 500;
@@ -97,7 +97,11 @@ export function importMemoryJson(store, slug, payload) {
       ? payload
       : null;
   if (!notes) throw new Error("Expected a JSON object with a notes array.");
+  // One lock for the whole import: a note saved halfway through can't slip past the conflict check.
+  return store.locked(slug, () => importNotes(store, slug, notes));
+}
 
+function importNotes(store, slug, notes) {
   const existing = store.listNotes(slug, { includeExpired: true });
   const existingTexts = new Set(existing.map((n) => n.text.trim()));
   const existingByKey = new Map(existing.filter((n) => n.key).map((n) => [n.key, n]));
@@ -160,7 +164,8 @@ export function importMemoryJson(store, slug, payload) {
       else imported++;
       if (key) existingByKey.set(key, res.note);
       existingTexts.add(text);
-    } catch {
+    } catch (err) {
+      if (isStoreError(err)) throw err;
       skipped++;
     }
   }
@@ -204,7 +209,8 @@ export function importPersonaZip(store, targetSlug, zipBytes) {
       try {
         const parsed = JSON.parse(new TextDecoder("utf-8").decode(bytes));
         memoryResult = importMemoryJson(store, targetSlug, parsed);
-      } catch {
+      } catch (err) {
+        if (isStoreError(err)) throw err;
         // ignore invalid memory file
       }
       continue;

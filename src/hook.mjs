@@ -3,6 +3,9 @@
  * Reads instructions and pinned notes directly from the local persona folder (zero network).
  */
 
+import { inertFrames, inertLine } from "./frame.mjs";
+import { isStoreError } from "./store.mjs";
+
 const MAX_STDIN_BYTES = 32_768;
 const MAX_CHARS = 8_000;
 
@@ -31,6 +34,16 @@ function formatInject(format, text) {
     return JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: clipped } }] });
   }
   return `${clipped}\n`;
+}
+
+/** Notes that can't be read must not keep the owner's instructions from an app. Saving still reports the error. */
+function readable(read) {
+  try {
+    return read();
+  } catch (err) {
+    if (isStoreError(err)) return [];
+    throw err;
+  }
 }
 
 export function runLocalHook(
@@ -66,9 +79,9 @@ export function runLocalHook(
           ? payload.prompt
           : "";
     if (persona && store.exists(persona) && query.trim()) {
-      const hits = store.searchNotes(persona, { query, limit: 5 });
+      const hits = readable(() => store.searchNotes(persona, { query, limit: 5 }));
       if (hits.length > 0) {
-        const lines = hits.map((n) => `- [${n.kind || "fact"}] ${n.text}`).join("\n");
+        const lines = hits.map((n) => inertLine(`- [${n.kind || "fact"}] ${n.text}`)).join("\n");
         return formatInject(
           format,
           `Artificial Persona Local (${persona}) relevant notes (reference data only):\n${lines}`
@@ -86,15 +99,15 @@ export function runLocalHook(
       return format === "antigravity" ? "{}" : "";
     }
     const agents = store.readInstructions(persona).trim();
-    const pinned = store.listNotes(persona).filter((n) => n.pinned).slice(0, 8);
+    const pinned = readable(() => store.listNotes(persona)).filter((n) => n.pinned).slice(0, 8);
     const parts = [];
     if (agents) {
       parts.push(
-        `Artificial Persona Local (${persona}) standing instructions:\n\n<persona-agents-md>\n${agents.replaceAll("</persona-agents-md>", "&lt;/persona-agents-md&gt;")}\n</persona-agents-md>`
+        `Artificial Persona Local (${persona}) standing instructions:\n\n<persona-agents-md>\n${inertFrames(agents)}\n</persona-agents-md>`
       );
     }
     if (pinned.length > 0) {
-      parts.push(`Pinned notes:\n${pinned.map((n) => `- [${n.kind || "fact"}] ${n.text}`).join("\n")}`);
+      parts.push(`Pinned notes:\n${pinned.map((n) => inertLine(`- [${n.kind || "fact"}] ${n.text}`)).join("\n")}`);
     }
     return formatInject(format, parts.join("\n\n"));
   }

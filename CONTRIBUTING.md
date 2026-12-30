@@ -39,10 +39,13 @@ AP_LOCAL_DATA_DIR=./.dev-data node cli.mjs start
 
 ## Codebase map
 
-- `cli.mjs` — CLI entrypoint (`start`, `mcp`, `personas`, `token`, `link`, `unlink`, `export`, `import`)
+- `cli.mjs` — CLI entrypoint (`start`, `mcp`, `personas`, `proposals`, `approve`, `reject`, `token`, `link`, `unlink`, `export`, `import`)
 - `src/store.mjs` — Persona CRUD, `AGENTS.md`, skills frontmatter, files, and `memory.json`
 - `src/fs-safe.mjs` — Path normalization, symlink rejection, confinement, atomic writes
 - `src/config.mjs` — Config file (`0600`) and per-persona bearer tokens
+- `src/lock.mjs` — Lock files, so several `ap-local` processes can change one data folder
+- `src/frame.mjs` — Keeps stored text inside its tags when it is shown to an AI app
+- `src/diff.mjs` — Line diff for changes that wait for the owner
 - `src/search.mjs` — Keyword ranking and excerpt snippets
 - `src/mcp.mjs` — Standard MCP server (`tools` + `persona://` and `skill://` resources)
 - `src/http.mjs` — Loopback HTTP server, Streamable HTTP MCP route, REST API, static UI

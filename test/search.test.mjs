@@ -57,3 +57,26 @@ test("plain ASCII search behaviour is unchanged", () => {
   assert.equal(hits.length, 1);
   assert.equal(hits[0].item.title, "Release checklist");
 });
+
+test("a short word is not found inside a longer one", () => {
+  const email = { body: "The email report goes out on Monday." };
+  const port = { body: "Staging runs on port 4000." };
+  const found = (query) => rankByKeyword([email, port], query, fields).map((h) => h.item);
+  assert.deepEqual(found("ai"), []);
+  assert.deepEqual(found("port"), [port]);
+});
+
+test("the start of a word counts for less than the whole word", () => {
+  const items = [{ body: "Deployment notes" }, { body: "We deploy on Friday" }];
+  assert.deepEqual(rankByKeyword(items, "deploy", fields).map((h) => h.item), [items[1], items[0]]);
+});
+
+test("languages without spaces, single characters and camelCase names are still found", () => {
+  const items = [{ body: "毎週金曜日に会議があります" }, { body: "function createPersona() {}" }, { body: "C++ build flags" }];
+  const found = (query) => rankByKeyword(items, query, fields).map((h) => h.item);
+  assert.deepEqual(found("金曜日"), [items[0]]);
+  assert.deepEqual(found("会"), [items[0]]);
+  assert.deepEqual(found("persona"), [items[1]]);
+  assert.deepEqual(found("createPersona"), [items[1]]);
+  assert.deepEqual(found("C++"), [items[2]]);
+});

@@ -5,7 +5,9 @@ import {
   ListToolsRequestSchema,
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { VALID_NOTE_KINDS } from "./store.mjs";
+import { VERSION } from "./config.mjs";
+import { inertFrames } from "./frame.mjs";
+import { isStoreError, VALID_NOTE_KINDS } from "./store.mjs";
 import { normalizeVirtualPath } from "./fs-safe.mjs";
 
 const PAGE_CHARS = 16_000;
@@ -35,7 +37,8 @@ const DESTRUCTIVE = {
   openWorldHint: false,
 };
 
-function buildToolDefinitions(readOnly) {
+function buildToolDefinitions(readOnly, allowInstructionWrites) {
+  const approval = allowInstructionWrites ? "" : " The change waits until the owner approves it.";
   const all = [
     {
       name: "persona_instructions",
@@ -54,7 +57,7 @@ function buildToolDefinitions(readOnly) {
     {
       name: "persona_write_instructions",
       title: "Update AGENTS.md",
-      description: "Replace this persona's AGENTS.md instructions when asked by the user.",
+      description: `Replace this persona's AGENTS.md instructions when asked by the user.${approval}`,
       annotations: OVERWRITE,
       inputSchema: {
         type: "object",
@@ -249,7 +252,7 @@ function buildToolDefinitions(readOnly) {
     {
       name: "persona_write_skill",
       title: "Create or update a skill",
-      description: "Save a SKILL.md file with YAML frontmatter containing name and description.",
+      description: `Save a SKILL.md file with YAML frontmatter containing name and description.${approval}`,
       annotations: OVERWRITE,
       inputSchema: {
         type: "object",
@@ -270,7 +273,13 @@ function buildOpeningInstructions(store, slug, readOnly) {
   const agents = store.readInstructions(slug);
   const truncated = agents.length > PAGE_CHARS;
   const shownAgents = truncated ? agents.slice(0, PAGE_CHARS) : agents;
-  const brief = store.buildMemoryBrief(slug, { maxChars: 2400 });
+  let brief;
+  try {
+    brief = store.buildMemoryBrief(slug, { maxChars: 2400 });
+  } catch (err) {
+    if (!isStoreError(err)) throw err;
+    brief = { text: `${err.message} Tell the user.` };
+  }
 
   const parts = [
     `Connected to local Artificial Persona "${persona.displayName}" (${slug}).`,
@@ -280,11 +289,11 @@ function buildOpeningInstructions(store, slug, readOnly) {
     truncated
       ? `Standing instructions (AGENTS.md, showing first ${PAGE_CHARS} of ${agents.length} chars; call persona_instructions with offset=${PAGE_CHARS} for the rest):`
       : `Standing instructions (AGENTS.md, ${agents.length} chars):`,
-    `<agents-md>\n${shownAgents}\n</agents-md>`,
+    `<agents-md>\n${inertFrames(shownAgents)}\n</agents-md>`,
   ];
 
   if (brief.text) {
-    parts.push(`<saved-notes>\n${brief.text}\n</saved-notes>`);
+    parts.push(`<saved-notes>\n${inertFrames(brief.text)}\n</saved-notes>`);
   }
 
   return parts.join("\n\n");
@@ -301,13 +310,13 @@ function errorText(message) {
 /**
  * Creates a clean-room MCP Server instance bound strictly to a single local persona.
  */
-export function createPersonaMcpServer(store, slug, { readOnly = false } = {}) {
+export function createPersonaMcpServer(store, slug, { readOnly = false, allowInstructionWrites = false } = {}) {
   store.requirePersona(slug);
-  const tools = buildToolDefinitions(readOnly);
+  const tools = buildToolDefinitions(readOnly, allowInstructionWrites);
   const allowedTools = new Set(tools.map((t) => t.name));
 
   const server = new Server(
-    { name: `artificial-persona-local:${slug}`, version: "0.2.0" },
+    { name: `artificial-persona-local:${slug}`, version: VERSION },
     {
       capabilities: {
         tools: {},
@@ -350,7 +359,11 @@ export function createPersonaMcpServer(store, slug, { readOnly = false } = {}) {
         }
 
         case "persona_write_instructions":
-          return jsonText(store.writeInstructions(slug, args.markdown));
+          return jsonText(
+            allowInstructionWrites
+              ? store.writeInstructions(slug, args.markdown)
+              : store.proposeInstructions(slug, args.markdown)
+          );
 
         case "persona_status":
           return jsonText(store.getPersonaStatus(slug));
@@ -445,7 +458,11 @@ export function createPersonaMcpServer(store, slug, { readOnly = false } = {}) {
           return jsonText(store.loadSkill(slug, args.name));
 
         case "persona_write_skill":
-          return jsonText(store.writeSkill(slug, { name: args.name, markdown: args.markdown }));
+          return jsonText(
+            allowInstructionWrites
+              ? store.writeSkill(slug, { name: args.name, markdown: args.markdown })
+              : store.proposeSkill(slug, { name: args.name, markdown: args.markdown })
+          );
 
         default:
           return errorText(`Unknown tool "${name}".`);
