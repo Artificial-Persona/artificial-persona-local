@@ -5,6 +5,8 @@ import { normalizeVirtualPath } from "./fs-safe.mjs";
 import { containsObviousSecret, isStoreError, MAX_FILE_BYTES, MEMORY_FORMAT } from "./store.mjs";
 
 const EXPORT_FORMAT = "artificial-persona-export/v1";
+/** What an account or a shared workspace on artificialpersona.org exports, and Local itself. */
+const IMPORT_FORMATS = [EXPORT_FORMAT, "artificial-persona-team-export/v1"];
 const MAX_IMPORT_FILES = 500;
 const MAX_IMPORT_TOTAL_BYTES = 50 * 1024 * 1024;
 
@@ -173,150 +175,141 @@ function importNotes(store, slug, notes) {
   return { imported, updated, skipped, conflicts: conflictDetails.length, conflictDetails };
 }
 
-/**
- * Imports a portable persona ZIP (exported from local or artificialpersona.org)
- * into the target persona slug.
- *
- * Two-phase: the archive is unpacked and fully validated first (entry count,
- * total uncompressed size, per-file size, path safety, and manifest format /
- * part when a manifest is present) and the write plan is collected before
- * anything is created or modified. A rejected archive therefore leaves no
- * half-imported persona behind and never touches an existing target.
- */
-export function importPersonaZip(store, targetSlug, zipBytes) {
+/** Finds the files an archive holds for a persona, and refuses the archive as a whole if one can't be imported. */
+function planImport(zipBytes) {
   const unpacked = unzipSync(new Uint8Array(zipBytes));
-  const names = Object.keys(unpacked);
-  if (names.length > MAX_IMPORT_FILES) {
-    throw new Error(`Archive exceeds maximum of ${MAX_IMPORT_FILES} entries.`);
-  }
-
+  const plan = { instructions: null, skills: [], files: new Map(), memories: [] };
+  const text = (bytes) => new TextDecoder("utf-8").decode(bytes);
   let totalBytes = 0;
-  for (const rawName of names) {
-    totalBytes += unpacked[rawName].length;
+  let entries = 0;
+
+  for (const [rawName, bytes] of Object.entries(unpacked)) {
+    totalBytes += bytes.length;
     if (totalBytes > MAX_IMPORT_TOTAL_BYTES) {
       throw new Error("Archive exceeds maximum uncompressed size of 50 MiB.");
     }
-  }
-
-  // Validate the manifest when present; archives without one (older or
-  // hand-built) still import, but a manifest we cannot honour must not
-  // import silently as far as it gets.
-  const manifestEntry = names.find(
-    (n) => n.replace(/\\/g, "/").replace(/^\/+/, "") === "manifest.json"
-  );
-  if (manifestEntry) {
-    let manifest;
-    try {
-      manifest = JSON.parse(new TextDecoder("utf-8").decode(unpacked[manifestEntry]));
-    } catch {
-      throw new Error("Archive manifest.json is not valid JSON.");
-    }
-    if (manifest?.format !== EXPORT_FORMAT) {
-      throw new Error(`Unsupported archive format: ${manifest?.format ?? "missing"}.`);
-    }
-    const part = manifest.part ?? 1;
-    const totalParts = manifest.totalParts ?? 1;
-    if (!Number.isInteger(part) || !Number.isInteger(totalParts) || part < 1 || totalParts < 1) {
-      throw new Error("Archive manifest has invalid part information.");
-    }
-    if (totalParts > 1) {
-      throw new Error(
-        `Archive is part ${part} of ${totalParts}; multi-part archives cannot be imported as a single file.`
-      );
-    }
-  }
-
-  // Collect the write plan. Nothing below this comment runs until every
-  // entry has been classified and size-checked.
-  const plan = { instructions: null, skills: [], files: [], memory: null };
-  for (const rawName of names) {
-    const bytes = unpacked[rawName];
     if (rawName.endsWith("/")) continue;
 
     const cleanName = rawName.replace(/\\/g, "/").replace(/^\/+/, "");
     if (cleanName.split("/").includes("..")) continue;
 
-    // Match personas/<any-slug>/memory.json or root memory.json
+    if (cleanName === "manifest.json") {
+      checkManifest(text(bytes));
+      continue;
+    }
+
+    // personas/<any-slug>/memory.json or root memory.json. An account export has one for every persona.
     if (/^(?:personas\/[^/]+\/)?memory\.json$/i.test(cleanName)) {
       try {
-        plan.memory = JSON.parse(new TextDecoder("utf-8").decode(bytes));
+        plan.memories.push(JSON.parse(text(bytes)));
       } catch {
         // ignore invalid memory file
       }
       continue;
     }
 
-    // Match personas/<any-slug>/files/...
+    // personas/<any-slug>/files/...
     const fileMatch = /^personas\/[^/]+\/files\/(.+)$/.exec(cleanName);
     if (!fileMatch) continue;
     const inner = normalizeVirtualPath(`/${fileMatch[1]}`);
     if (!inner || inner === "/") continue;
-    if (bytes.length > MAX_FILE_BYTES) {
-      throw new Error(`Archive entry ${cleanName} exceeds maximum file size.`);
-    }
 
-    if (inner === "/AGENTS.md") {
-      plan.instructions = new TextDecoder("utf-8").decode(bytes);
-      continue;
+    // Only what is imported counts: a full part of a hosted export has this many files, and its manifest.
+    if (++entries > MAX_IMPORT_FILES) {
+      throw new Error(`Archive exceeds maximum of ${MAX_IMPORT_FILES} files.`);
     }
-
     const skillMatch = /^\/skills\/(.+)\/SKILL\.md$/i.exec(inner);
     if (skillMatch) {
-      plan.skills.push({
-        name: skillMatch[1],
-        markdown: new TextDecoder("utf-8").decode(bytes),
-      });
+      plan.skills.push({ name: skillMatch[1], markdown: text(bytes) });
       continue;
     }
-
     if (inner.startsWith("/skills/")) continue;
 
-    plan.files.push({ path: inner, bytes });
+    if (bytes.length > MAX_FILE_BYTES) {
+      throw new Error(`"${inner}" in the archive exceeds the maximum size of ${MAX_FILE_BYTES} bytes.`);
+    }
+    if (inner === "/AGENTS.md") plan.instructions = text(bytes);
+    else plan.files.set(inner, bytes);
   }
 
-  // Validation passed: now create the target if needed and apply the plan.
-  if (!store.exists(targetSlug)) {
-    store.createPersona({ slug: targetSlug, displayName: targetSlug });
+  for (const file of plan.files.keys()) {
+    for (let dir = path.posix.dirname(file); dir !== "/"; dir = path.posix.dirname(dir)) {
+      if (plan.files.has(dir)) throw new Error(`The archive has "${dir}" both as a file and as a folder.`);
+    }
   }
+  return plan;
+}
 
-  let filesImported = 0;
+/** Older and hand-built archives have no manifest. Each part of a large export can be imported by itself. */
+function checkManifest(json) {
+  let manifest;
+  try {
+    manifest = JSON.parse(json);
+  } catch {
+    throw new Error("The archive's manifest.json is not valid JSON.");
+  }
+  if (!IMPORT_FORMATS.includes(manifest?.format)) {
+    throw new Error(`Unsupported archive format: ${manifest?.format ?? "missing"}.`);
+  }
+  const { part = 1, totalParts = 1 } = manifest;
+  if (!Number.isInteger(part) || !Number.isInteger(totalParts) || part < 1 || part > totalParts) {
+    throw new Error("The archive's manifest.json has invalid part numbers.");
+  }
+}
+
+/**
+ * Imports a portable persona ZIP (exported from local or artificialpersona.org)
+ * into the target persona slug.
+ *
+ * Everything that can be checked is checked before the first write, so an archive
+ * that is refused creates no persona and changes nothing in an existing one.
+ */
+export function importPersonaZip(store, targetSlug, zipBytes) {
+  const plan = planImport(zipBytes);
+  const isNew = !store.exists(targetSlug);
+  if (isNew) store.createPersona({ slug: targetSlug, displayName: targetSlug });
+  try {
+    return store.locked(targetSlug, () => applyImport(store, targetSlug, plan));
+  } catch (err) {
+    if (isNew) store.deletePersona(targetSlug);
+    throw err;
+  }
+}
+
+function applyImport(store, slug, plan) {
+  for (const file of plan.files.keys()) store.checkFileTarget(slug, file);
+  if (plan.memories.length > 0) store.listNotes(slug); // Throws if the notes can't be read.
+
+  if (plan.instructions !== null) store.writeInstructions(slug, plan.instructions);
   let skillsImported = 0;
-  let instructionsImported = false;
-  let memoryResult = { imported: 0, updated: 0, skipped: 0, conflicts: 0, conflictDetails: [] };
-
-  if (plan.instructions !== null) {
-    store.writeInstructions(targetSlug, plan.instructions);
-    instructionsImported = true;
-  }
   for (const skill of plan.skills) {
     try {
-      store.writeSkill(targetSlug, skill);
+      store.writeSkill(slug, skill);
       skillsImported++;
     } catch {
       // skip skills missing required frontmatter
     }
   }
-  for (const file of plan.files) {
-    store.writeFile(targetSlug, {
-      path: file.path,
-      contentBase64: Buffer.from(file.bytes).toString("base64"),
-    });
-    filesImported++;
+  for (const [file, bytes] of plan.files) {
+    store.writeFile(slug, { path: file, contentBase64: Buffer.from(bytes).toString("base64") });
   }
-  if (plan.memory !== null) {
+  const memory = { imported: 0, updated: 0, skipped: 0, conflicts: 0, conflictDetails: [] };
+  for (const payload of plan.memories) {
     try {
-      memoryResult = importMemoryJson(store, targetSlug, plan.memory);
+      const res = importMemoryJson(store, slug, payload);
+      for (const key of ["imported", "updated", "skipped", "conflicts"]) memory[key] += res[key];
+      memory.conflictDetails.push(...res.conflictDetails);
     } catch (err) {
       if (isStoreError(err)) throw err;
-      // ignore invalid memory payload
+      // ignore invalid memory file
     }
   }
 
   return {
-    slug: targetSlug,
-    instructionsImported,
+    slug,
+    instructionsImported: plan.instructions !== null,
     skillsImported,
-    filesImported,
-    memory: memoryResult,
+    filesImported: plan.files.size,
+    memory,
   };
 }
