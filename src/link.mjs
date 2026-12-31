@@ -68,27 +68,50 @@ function isLocalHookEntry(entry) {
   return Boolean(entry && typeof entry === "object" && typeof entry.command === "string" && entry.command.includes(LOCAL_HOOK_MARKER));
 }
 
+const VALID_CLIENTS = ["claude", "cursor", "vscode"];
+
+function resolveClients(only) {
+  if (only == null) return VALID_CLIENTS;
+  const list = Array.isArray(only) ? only : String(only).split(",");
+  const selected = [];
+  for (const raw of list) {
+    const name = String(raw).trim().toLowerCase();
+    if (!name) continue;
+    if (!VALID_CLIENTS.includes(name)) {
+      throw new Error(`Unknown client "${raw.trim()}". Valid clients: ${VALID_CLIENTS.join(", ")}.`);
+    }
+    if (!selected.includes(name)) selected.push(name);
+  }
+  if (selected.length === 0) {
+    throw new Error(`No clients selected. Valid clients: ${VALID_CLIENTS.join(", ")}.`);
+  }
+  return selected;
+}
+
 /**
  * Links a project folder's MCP configs (.mcp.json, .cursor/mcp.json, .vscode/mcp.json)
  * to a local persona. Defaults to stdio mode so zero tokens are written to project files.
+ * With `only`, writes only the specified clients (subset of: claude, cursor, vscode).
  * With `hooks: true`, also configures Antigravity (.agents/hooks.json) and Cursor (.cursor/hooks.json).
  */
 export function linkProject(
   projectDir,
   slug,
-  { mode = "stdio", url = "http://127.0.0.1:4311", dataDir = null, hooks = false, dryRun = false } = {}
+  { mode = "stdio", url = "http://127.0.0.1:4311", dataDir = null, hooks = false, dryRun = false, only = null } = {}
 ) {
   if (!isValidSlug(slug)) {
     throw new Error(`Invalid persona slug "${slug}".`);
   }
+  const selectedClients = resolveClients(only);
   const root = path.resolve(projectDir);
   const entry = buildEntry(slug, { mode, url, dataDir });
 
-  const targets = [
-    { rel: ".mcp.json", containerKey: "mcpServers", value: entry.claude },
-    { rel: path.join(".cursor", "mcp.json"), containerKey: "mcpServers", value: entry.cursor },
-    { rel: path.join(".vscode", "mcp.json"), containerKey: "servers", value: entry.vscode },
+  const allTargets = [
+    { client: "claude", rel: ".mcp.json", containerKey: "mcpServers", value: entry.claude },
+    { client: "cursor", rel: path.join(".cursor", "mcp.json"), containerKey: "mcpServers", value: entry.cursor },
+    { client: "vscode", rel: path.join(".vscode", "mcp.json"), containerKey: "servers", value: entry.vscode },
   ];
+  const targets = allTargets.filter((t) => selectedClients.includes(t.client));
 
   const changed = [];
   for (const target of targets) {
