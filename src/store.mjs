@@ -161,6 +161,25 @@ function isProposal(p) {
 /** Notes from before approvals existed count as the owner's if they were written in the dashboard. */
 export const isApprovedNote = (note) => note.approved ?? note.source === "dashboard";
 
+const isExpired = (note, now) => Boolean(note.expiresAt) && note.expiresAt <= now;
+
+/**
+ * The version of a note that the owner stands behind: the note itself, or what it said before an app changed it.
+ * Null when there is none. So an app can't add a line to what every app reads, and can't take one away either.
+ */
+function approvedVersion(note, now = Date.now()) {
+  const version = note.approved ? note : note.lastApproved && { ...note, ...note.lastApproved, revision: note.revision, approved: true };
+  return version && !isExpired(version, now) ? version : null;
+}
+
+/** Leaves out what has expired. An app's change that ran out makes room for the approved text again. */
+const currentNotes = (notes, now) =>
+  notes.flatMap((n) => {
+    if (!isExpired(n, now)) return [n];
+    const { lastApproved: _old, ...back } = approvedVersion(n, now) ?? {};
+    return back.id ? [back] : [];
+  });
+
 const DEFAULT_AGENTS_MD = (displayName) => `# ${displayName}
 
 Add standing instructions for this persona here. Every connected AI app reads this file when connecting to this persona.
@@ -487,6 +506,7 @@ export class LocalPersonaStore {
       revision: noteRevision(n),
       approved: isApprovedNote(n),
       history: sanitizeNoteHistory(n?.history),
+      ...(n?.lastApproved ? { lastApproved: snapshotNote(n.lastApproved) } : {}),
     }));
   }
 
@@ -503,7 +523,7 @@ export class LocalPersonaStore {
     const now = Date.now();
     let notes = this._readMemoryFile(slug);
     if (!includeExpired) {
-      notes = notes.filter((n) => !n.expiresAt || n.expiresAt > now);
+      notes = currentNotes(notes, now);
     }
     if (kind) {
       notes = notes.filter((n) => n.kind === kind);
@@ -522,7 +542,7 @@ export class LocalPersonaStore {
 
   searchNotes(slug, { query = "", kind = null, topic = null, limit = 15, approvedOnly = false } = {}) {
     const max = Math.min(50, Math.max(1, Number(limit) || 15));
-    const notes = this.listNotes(slug, { kind, topic }).filter((n) => n.approved || !approvedOnly);
+    const notes = approvedOnly ? this.approvedNotes(slug) : this.listNotes(slug, { kind, topic });
     if (!String(query || "").trim()) {
       return notes.slice(0, max);
     }
@@ -611,7 +631,7 @@ export class LocalPersonaStore {
     if (expectedRevision !== null && expectedRevision !== undefined && !cleanKey) {
       throw new Error("expectedRevision requires a key: it guards updates to a keyed note.");
     }
-    const notes = this._readMemoryFile(slug).filter((n) => !n.expiresAt || n.expiresAt > now);
+    const notes = currentNotes(this._readMemoryFile(slug), now);
     const existingIdx = cleanKey ? notes.findIndex((n) => n.key === cleanKey) : -1;
 
     if (existingIdx >= 0) {
@@ -635,12 +655,16 @@ export class LocalPersonaStore {
         // Idempotent re-save (e.g. re-import): no revision bump, no history churn.
         if (approved && !isApprovedNote(prev)) {
           prev.approved = true;
+          delete prev.lastApproved;
           this._writeMemoryFile(slug, notes);
         }
         return { status: "unchanged", note: prev };
       }
+      const { lastApproved, ...rest } = prev;
+      const stillShown = prev.approved ? snapshotNote(prev) : lastApproved;
       const updated = {
-        ...prev,
+        ...rest,
+        ...(!approved && stillShown ? { lastApproved: stillShown } : {}),
         text: cleanText,
         kind: cleanKind,
         topic: cleanTopic,
@@ -698,10 +722,34 @@ export class LocalPersonaStore {
       for (const n of notes) {
         if (!revisions.has(n.id) || revisions.get(n.id) !== n.revision || isApprovedNote(n)) continue;
         n.approved = true;
+        delete n.lastApproved;
         approved++;
       }
       if (approved) this._writeMemoryFile(slug, notes);
       return { approved };
+    });
+  }
+
+  /** Drops an app's change to a note and goes back to the text the owner approved. The change stays in the history. */
+  keepApprovedNote(slug, { id, revision } = {}) {
+    this.requirePersona(slug);
+    return this.locked(slug, () => {
+      const notes = this._readMemoryFile(slug);
+      const idx = notes.findIndex((n) => n.id === id);
+      const note = notes[idx];
+      if (!note?.lastApproved) throw new Error("Note not found, or it has no earlier approved text.");
+      if (note.revision !== revision) throw new Error("Invalid by now: the note changed after you read it. Look at it again.");
+      const { lastApproved, ...rest } = note;
+      notes[idx] = {
+        ...rest,
+        ...lastApproved,
+        approved: true,
+        revision: note.revision + 1,
+        history: mergeHistory(note.history, [snapshotNote(note)]),
+        updatedAt: Date.now(),
+      };
+      this._writeMemoryFile(slug, notes);
+      return { note: notes[idx] };
     });
   }
 
@@ -726,17 +774,28 @@ export class LocalPersonaStore {
     return this.locked(slug, () => this._forgetNote(slug, target));
   }
 
-  _forgetNote(slug, { id = null, key = null }) {
+  _forgetNote(slug, { id = null, key = null, byApp = false }) {
     if (!id && !key) throw new Error("Provide either id or key to forget a note.");
     const notes = this._readMemoryFile(slug);
     const idx = notes.findIndex(
       (n) => (id && n.id === id) || (key && n.key === String(key).trim().toLowerCase())
     );
     if (idx === -1) return { removed: false };
+    if (byApp && approvedVersion(notes[idx])) {
+      throw new Error("The owner wrote or approved this note, so only they can delete it, in the local dashboard. Ask them.");
+    }
     const [removed] = notes.splice(idx, 1);
     textToTrash(this.trashDir(slug), JSON.stringify(removed), { area: "notes", path: removed.key || removed.text.slice(0, 60) });
     this._writeMemoryFile(slug, notes);
     return { removed: true, id: removed.id };
+  }
+
+  /** What the owner wrote or approved, pinned notes first. Of a note that an app changed since, the approved text. */
+  approvedNotes(slug) {
+    return this.listNotes(slug)
+      .map((n) => approvedVersion(n))
+      .filter(Boolean)
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || (b.updatedAt || 0) - (a.updatedAt || 0));
   }
 
   /**
@@ -746,10 +805,10 @@ export class LocalPersonaStore {
   buildMemoryBrief(slug, { topic = null, maxChars = 2400 } = {}) {
     const all = this.listNotes(slug);
     if (all.length === 0) return { text: null, shown: 0, total: 0 };
-    const notes = all.filter((n) => n.approved);
-    const others = all.length - notes.length;
+    const notes = this.approvedNotes(slug);
+    const others = all.filter((n) => !n.approved).length;
     const waiting = others
-      ? `${others} ${others === 1 ? "note that an app saved is" : "notes that apps saved are"} not shown here. Call persona_search_memory to find them.`
+      ? `${others} ${others === 1 ? "note or change that an app saved is" : "notes or changes that apps saved are"} not shown here. Call persona_search_memory to find them.`
       : "";
     if (notes.length === 0) return { text: waiting, shown: 0, total: all.length };
 

@@ -386,6 +386,28 @@ async function loadNotes() {
 
     const actions = document.createElement("div");
     actions.className = "row-actions";
+    if (n.lastApproved) {
+      const label = document.createElement("div");
+      label.className = "muted small note-approved";
+      label.textContent = "An app changed this note. Until you approve the change, apps see your approved text when a chat starts:";
+      const old = document.createElement("div");
+      old.textContent = n.lastApproved.text;
+      body.append(label, old);
+      const keep = document.createElement("button");
+      keep.type = "button";
+      keep.className = "btn btn-sm";
+      keep.textContent = "Keep old";
+      keep.addEventListener("click", async () => {
+        try {
+          await api(personaUrl("notes/keep"), { method: "POST", body: JSON.stringify({ id: n.id, revision: n.revision }) });
+          showToast("Kept the text you approved.");
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        await loadNotes().catch((err) => showToast(err.message, true));
+      });
+      actions.append(keep);
+    }
     if (!n.approved) {
       const ok = document.createElement("button");
       ok.type = "button";

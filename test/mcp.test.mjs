@@ -132,6 +132,14 @@ test("Streamable HTTP MCP end-to-end: instructions, notes, files, skills, resour
     assert.equal(staleWrite.isError, true);
     assert.match(staleWrite.content[0].text, /Memory conflict/);
 
+    // A note the owner approved can be changed by an app, but not deleted.
+    store.approveNotes("work", store.listNotes("work"));
+    const change = await client.callTool({ name: "persona_save_memory", arguments: { text: "Use MySQL.", key: "decision:db" } });
+    assert.match(change.content[0].text, /go on seeing that one/);
+    const forget = await client.callTool({ name: "persona_forget_memory", arguments: { key: "decision:db" } });
+    assert.equal(forget.isError, true);
+    assert.match(forget.content[0].text, /only they can delete it/);
+
     // Files: write, read, search, delete with confirm guard
     parseToolJson(
       await client.callTool({
