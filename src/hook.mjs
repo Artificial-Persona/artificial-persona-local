@@ -99,7 +99,7 @@ export function runLocalHook(
       return format === "antigravity" ? "{}" : "";
     }
     const agents = store.readInstructions(persona).trim();
-    const pinned = readable(() => store.listNotes(persona)).filter((n) => n.pinned && n.approved).slice(0, 8);
+    const pinned = readable(() => store.approvedNotes(persona)).filter((n) => n.pinned).slice(0, 8);
     const parts = [];
     if (agents) {
       parts.push(

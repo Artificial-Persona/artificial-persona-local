@@ -395,14 +395,17 @@ export function createPersonaMcpServer(store, slug, { readOnly = false, allowIns
           // Keep save responses lean like list/search: history is available
           // explicitly via persona_memory_history.
           const { history: _history, ...note } = saved.note;
-          return jsonText({ ...saved, note });
+          const message = note.lastApproved
+            ? "Saved. The owner approved an earlier text of this note, and apps go on seeing that one at the start until they approve this one in the local dashboard."
+            : undefined;
+          return jsonText({ ...saved, note, message });
         }
 
         case "persona_memory_history":
           return jsonText(store.getNoteHistory(slug, { id: args.id, key: args.key }));
 
         case "persona_forget_memory":
-          return jsonText({ ...store.forgetNote(slug, { id: args.id, key: args.key }), message: IN_TRASH });
+          return jsonText({ ...store.forgetNote(slug, { id: args.id, key: args.key, byApp: true }), message: IN_TRASH });
 
         case "persona_list_files":
           return jsonText(

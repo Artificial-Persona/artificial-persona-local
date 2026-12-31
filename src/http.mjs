@@ -350,6 +350,9 @@ export function createLocalHttpServer(
           if (sub === "notes/approve" && req.method === "POST") {
             return sendJson(res, 200, store.approveNotes(slug, (await readJsonBody(req)).notes));
           }
+          if (sub === "notes/keep" && req.method === "POST") {
+            return sendJson(res, 200, store.keepApprovedNote(slug, await readJsonBody(req)));
+          }
           const noteDelMatch = /^notes\/([^/]+)$/.exec(sub);
           if (noteDelMatch && req.method === "DELETE") {
             const id = decodeSegment(noteDelMatch[1]);

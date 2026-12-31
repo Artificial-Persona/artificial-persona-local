@@ -140,8 +140,8 @@ content right away. For one that exists, pass `--trust` to do the same.
 
 Notes work differently. Any app can save one, and every app can find it with a
 search. At the start of a chat, apps see only the notes that you wrote in the
-dashboard or approved there. When an app changes a note you approved, it needs
-your approval again.
+dashboard or approved there. When an app changes such a note, apps go on seeing
+the text you approved until you approve the change. An app can't delete it.
 
 To let apps change them directly, start with `--allow-instruction-writes`
 (`ap-local start` or `ap-local mcp`). This covers the MCP tools. An app that may
