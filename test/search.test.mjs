@@ -1,7 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { foldForSearch, makeSnippet, rankByKeyword, tokenize } from "../src/search.mjs";
+import { filterNotes, filterSkills, foldForSearch, makeSnippet, rankByKeyword, tokenize } from "../src/search.mjs";
+
+test("skill filters match names, titles and descriptions without changing list order", () => {
+  const a = { name: "docs/review", title: "Résumé", description: "Check spelling" };
+  const b = { name: "lint", title: "Review code" };
+  const skills = [a, b];
+  assert.deepEqual(filterSkills(skills, " REVIEW "), skills);
+  assert.deepEqual(filterSkills(skills, "resume"), [a]);
+  assert.deepEqual(filterSkills(skills, "spell"), [a]);
+  assert.deepEqual(filterSkills(skills, "missing"), []);
+  assert.deepEqual(filterSkills(skills, "  "), skills);
+});
+
+test("local note filtering respects keyword boundaries and includes note metadata", () => {
+  const a = { text: "Send email", topic: "café", approved: false };
+  const b = { text: "AI guidelines", key: "decision:api-style", approved: false };
+  const notes = [a, b];
+  assert.deepEqual(filterNotes(notes, "ai"), [b]);
+  assert.deepEqual(filterNotes(notes, "cafe"), [a]);
+  assert.deepEqual(filterNotes(notes, "api style"), [b]);
+  assert.deepEqual(filterNotes(notes, ""), notes);
+});
 
 const fields = (item) => ({ title: item.title ?? "", body: item.body ?? "" });
 

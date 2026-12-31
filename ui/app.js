@@ -1,3 +1,5 @@
+import { filterNotes, filterSkills } from "./search.js";
+
 const state = {
   personas: [],
   activeSlug: null,
@@ -7,6 +9,8 @@ const state = {
   activeSkill: null,
   activeFile: null,
   savedInstructions: "",
+  notes: [],
+  skills: [],
   waitingNotes: [],
 };
 
@@ -131,6 +135,7 @@ async function loadPersonas(preferredSlug = null) {
     personas[0]?.slug ||
     null;
 
+  if (!target) resetFilters();
   state.activeSlug = target;
   renderPersonaList();
   if (target) {
@@ -141,7 +146,21 @@ async function loadPersonas(preferredSlug = null) {
   }
 }
 
+function resetFilters() {
+  state.notes = [];
+  state.skills = [];
+  state.waitingNotes = [];
+  $("notes-search").value = "";
+  $("skills-search").value = "";
+  $("notes-list").replaceChildren();
+  $("skills-list").replaceChildren();
+  $("skill-name").value = "";
+  $("skill-editor").value = "";
+  $("notes-waiting").classList.add("hidden");
+}
+
 async function selectPersona(slug) {
+  resetFilters();
   state.activeSlug = slug;
   state.tokenRevealed = false;
   state.activeSkill = null;
@@ -319,9 +338,16 @@ async function saveInstructions() {
 }
 
 async function loadNotes() {
+  const slug = state.activeSlug;
+  const { notes } = await api(personaUrl("notes"));
+  if (slug !== state.activeSlug) return;
+  state.notes = notes;
+  renderNotes();
+}
+
+function renderNotes() {
   const q = $("notes-search").value.trim();
-  const qs = q ? `?q=${encodeURIComponent(q)}` : "";
-  const { notes } = await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/notes${qs}`);
+  const notes = filterNotes(state.notes, q);
   const list = $("notes-list");
   list.replaceChildren();
   state.waitingNotes = notes.filter((n) => !n.approved);
@@ -423,13 +449,31 @@ async function loadNotes() {
 }
 
 async function loadSkills() {
-  const { skills } = await api(`/api/personas/${encodeURIComponent(state.activeSlug)}/skills`);
+  const slug = state.activeSlug;
+  const { skills } = await api(personaUrl("skills"));
+  if (slug !== state.activeSlug) return;
+  state.skills = skills;
+  const shown = renderSkills();
+  if (state.activeSkill && skills.some((s) => s.name === state.activeSkill)) {
+    await openSkill(state.activeSkill);
+  } else if (shown[0]) {
+    await openSkill(shown[0].name);
+  } else {
+    $("skill-name").value = "";
+    $("skill-editor").value = "";
+  }
+}
+
+// Filtering the list must not reopen a skill and overwrite an unsaved edit.
+function renderSkills() {
+  const q = $("skills-search").value.trim();
+  const skills = filterSkills(state.skills, q);
   const list = $("skills-list");
   list.replaceChildren();
   if (skills.length === 0) {
     const empty = document.createElement("div");
     empty.className = "muted small";
-    empty.textContent = "No skills yet.";
+    empty.textContent = q ? "No matching skills." : "No skills yet.";
     list.appendChild(empty);
   }
   for (const s of skills) {
@@ -440,21 +484,16 @@ async function loadSkills() {
     btn.addEventListener("click", () => openSkill(s.name));
     list.appendChild(btn);
   }
-  if (state.activeSkill && skills.some((s) => s.name === state.activeSkill)) {
-    await openSkill(state.activeSkill);
-  } else if (skills[0]) {
-    await openSkill(skills[0].name);
-  } else {
-    $("skill-name").value = "";
-    $("skill-editor").value = "";
-  }
+  return skills;
 }
 
 async function openSkill(name) {
+  const slug = state.activeSlug;
   state.activeSkill = name;
   const { skill } = await api(
     `/api/personas/${encodeURIComponent(state.activeSlug)}/skills/item?name=${encodeURIComponent(name)}`
   );
+  if (slug !== state.activeSlug || name !== state.activeSkill) return;
   $("skill-name").value = skill.name;
   $("skill-editor").value = skill.markdown;
   for (const el of $("skills-list").querySelectorAll(".list-item")) {
@@ -594,11 +633,8 @@ $("btn-save-agents").addEventListener("click", () => {
   saveInstructions().catch((err) => showToast(err.message, true));
 });
 
-let searchTimer = null;
-$("notes-search").addEventListener("input", () => {
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => loadNotes().catch((err) => showToast(err.message, true)), 180);
-});
+$("notes-search").addEventListener("input", renderNotes);
+$("skills-search").addEventListener("input", renderSkills);
 
 $("note-form").addEventListener("submit", async (e) => {
   e.preventDefault();

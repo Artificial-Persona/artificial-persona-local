@@ -32,6 +32,9 @@ test("Local Web UI opens only with a link from ap-local, and then does everythin
 
     // Static assets load cleanly
     const jsRes = await fetch(`${base}/app.js`);
+    const searchRes = await fetch(`${base}/search.js`);
+    assert.equal(searchRes.status, 200);
+    assert.match(searchRes.headers.get("content-type"), /javascript/);
     const cssRes = await fetch(`${base}/styles.css`);
     assert.equal(jsRes.status, 200);
     assert.equal(cssRes.status, 200);

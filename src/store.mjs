@@ -31,7 +31,7 @@ import {
 import { diffLines } from "./diff.mjs";
 import { inertLine } from "./frame.mjs";
 import { touchLocks, withLock } from "./lock.mjs";
-import { makeSnippet, rankByKeyword } from "./search.mjs";
+import { filterNotes, makeSnippet, rankByKeyword } from "./search.mjs";
 import {
   cleanTrash,
   copyToTrash,
@@ -543,14 +543,7 @@ export class LocalPersonaStore {
   searchNotes(slug, { query = "", kind = null, topic = null, limit = 15, approvedOnly = false } = {}) {
     const max = Math.min(50, Math.max(1, Number(limit) || 15));
     const notes = approvedOnly ? this.approvedNotes(slug) : this.listNotes(slug, { kind, topic });
-    if (!String(query || "").trim()) {
-      return notes.slice(0, max);
-    }
-    const ranked = rankByKeyword(notes, query, (n) => ({
-      title: `${n.topic || ""} ${n.kind || ""} ${(n.key || "").replace(/[:-]/g, " ")}`,
-      body: n.text || "",
-    }));
-    return ranked.slice(0, max).map((r) => r.item);
+    return filterNotes(notes, query, max);
   }
 
   saveNote(slug, note = {}) {
