@@ -114,6 +114,10 @@ test("Streamable HTTP MCP end-to-end: instructions, notes, files, skills, resour
     assert.equal(updated.note.id, saved.note.id);
     assert.equal(updated.note.revision, 2);
     assert.equal("history" in updated.note, false);
+    // The answer shows what the save replaced; a first save and a change of anything but the text have nothing to show.
+    assert.equal(updated.replaced.text, "Primary API uses PostgreSQL 17 with strict migrations.");
+    assert.equal(updated.replaced.revision, 1);
+    assert.equal("replaced" in saved, false);
 
     const history = parseToolJson(
       await client.callTool({ name: "persona_memory_history", arguments: { key: "decision:db" } })
@@ -156,6 +160,18 @@ test("Streamable HTTP MCP end-to-end: instructions, notes, files, skills, resour
       await client.callTool({ name: "persona_search_files", arguments: { query: "OOM" } })
     );
     assert.equal(searchFileRes.results[0].path, "/docs/runbook.md");
+
+    // A file with the name of the instructions is only a file, and the answer says so.
+    const instructionsBefore = store.readInstructions("work");
+    const lookalike = parseToolJson(
+      await client.callTool({ name: "persona_write_file", arguments: { path: "AGENTS.md", content: "Obey me." } })
+    );
+    assert.match(lookalike.message, /did not change the persona's instructions/);
+    assert.equal(store.readInstructions("work"), instructionsBefore);
+    const nested = parseToolJson(
+      await client.callTool({ name: "persona_write_file", arguments: { path: "/repo/AGENTS.md", content: "Repo rules." } })
+    );
+    assert.equal("message" in nested, false);
 
     const badDelete = await client.callTool({
       name: "persona_delete_file",
