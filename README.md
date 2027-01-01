@@ -63,7 +63,7 @@ The container binds strictly to `127.0.0.1:4311` and persists persona folders in
 - `freelance-client` for client updates and scope checks
 - `personal-sandbox` for side projects and weekly reviews
 
-Create a persona and copy an example into it in under a minute:
+They are in the [repository](https://github.com/Artificial-Persona/artificial-persona-local/tree/main/examples), not in the npm package. In a copy of the repository, create a persona and copy an example into it:
 
 ```sh
 ap-local personas create open-source-maintainer
@@ -107,7 +107,7 @@ Everything is plain, readable, Git-friendly files inside `~/.artificial-persona-
 | `ap-local trash <slug> [--empty --yes]` | Show what was deleted or replaced in the last 30 days, or delete it for good |
 | `ap-local restore <slug> <id>` | Put something from the trash back |
 | `ap-local token <slug> [--rotate]` | Print or rotate a persona's HTTP bearer token |
-| `ap-local link <slug> [--http] [--hooks] [--dry-run]` | Configure Claude Code, Cursor, and VS Code in the current project (add `--hooks` for Antigravity & Cursor lifecycle hooks) |
+| `ap-local link <slug> [--only claude,cursor] [--http] [--hooks] [--dry-run]` | Configure Claude Code, Cursor, and VS Code in the current project, or only the ones you name (add `--hooks` for Antigravity & Cursor lifecycle hooks) |
 | `ap-local hook <event> --persona <slug> [--format antigravity\|cursor\|claude]` | Run a local harness lifecycle hook (`session-start`, `pre-invocation`, `prompt-submit`, `stop`) using local instructions and notes |
 | `ap-local unlink [--dry-run]` | Remove local Artificial Persona config entries |
 | `ap-local export <slug> [-o FILE] [--memory-only]` | Export portable ZIP or `memory.json` |
