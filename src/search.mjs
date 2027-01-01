@@ -148,3 +148,18 @@ export function makeSnippet(text, query, maxChars = 220) {
   const suffix = end < source.length ? "…" : "";
   return `${prefix}${source.slice(start, end).trim()}${suffix}`;
 }
+
+export function filterNotes(notes, query, max = notes.length) {
+  if (!String(query || "").trim()) return notes.slice(0, max);
+  const ranked = rankByKeyword(notes, query, (n) => ({
+    title: `${n.topic || ""} ${n.kind || ""} ${(n.key || "").replace(/[:-]/g, " ")}`,
+    body: n.text || "",
+  }));
+  return ranked.slice(0, max).map((r) => r.item);
+}
+
+export function filterSkills(skills, query) {
+  const term = foldForSearch(query).trim();
+  if (!term) return skills;
+  return skills.filter((s) => [s.name, s.title, s.description].some((field) => foldForSearch(field).includes(term)));
+}

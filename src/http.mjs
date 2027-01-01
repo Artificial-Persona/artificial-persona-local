@@ -443,6 +443,7 @@ export function createLocalHttpServer(
           "/": { file: "index.html", type: "text/html; charset=utf-8" },
           "/index.html": { file: "index.html", type: "text/html; charset=utf-8" },
           "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
+          "/search.js": { file: "../src/search.mjs", type: "text/javascript; charset=utf-8" },
           "/styles.css": { file: "styles.css", type: "text/css; charset=utf-8" },
         };
         const asset = assetMap[pathname];
