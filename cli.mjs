@@ -98,6 +98,7 @@ Usage:
 
   ap-local link <slug> [options]           Write MCP configs (.mcp.json, Cursor, VS Code)
     --dir <path>                           Target project folder (default: current folder)
+    --only <clients>                       Comma-separated clients: claude, cursor, vscode
     --http                                 Use Streamable HTTP with env-var token placeholder
     --url <url>                            Base URL for --http (default: http://127.0.0.1:4311)
     --hooks                                Also write Antigravity (.agents/hooks.json) & Cursor hooks
@@ -351,17 +352,23 @@ async function main() {
 
     case "link": {
       const slug = positional[1];
-      if (!slug) throw new Error("Usage: ap-local link <slug> [--dir PATH] [--http] [--dry-run]");
+      if (!slug) throw new Error("Usage: ap-local link <slug> [--dir PATH] [--only claude,cursor] [--http] [--dry-run]");
       store.requirePersona(slug);
       const dir = typeof flags.dir === "string" ? flags.dir : process.cwd();
       const mode = flags.http === true ? "http" : "stdio";
       const url = typeof flags.url === "string" ? flags.url : `http://${DEFAULT_HOST}:${DEFAULT_PORT}`;
+      const rawOnly = flags.only ?? flags.clients;
+      if (rawOnly === true) {
+        throw new Error("--only requires a comma-separated list of clients (claude, cursor, vscode).");
+      }
+      const only = typeof rawOnly === "string" ? rawOnly.split(",") : null;
       const res = linkProject(dir, slug, {
         mode,
         url,
         dataDir: flags["data-dir"] ? dataDir : null,
         hooks: flags.hooks === true,
         dryRun: flags["dry-run"] === true,
+        only,
       });
       const verb = res.dryRun ? "Would update" : "Updated";
       console.log(`${verb} ${res.changed.join(", ")} for persona "${slug}" (${res.mode}).`);
