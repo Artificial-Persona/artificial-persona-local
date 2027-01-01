@@ -24,6 +24,21 @@ test("local note filtering respects keyword boundaries and includes note metadat
   assert.deepEqual(filterNotes(notes, ""), notes);
 });
 
+test("a newer note comes before an older one that says nearly the same", () => {
+  const old = { text: "Purchases above 5,000 SEK need approval from the Operations Manager.", topic: "purchasing", key: "fact:purchasing:approval", updatedAt: 1, pinned: true };
+  const moved = { text: "From 2026-11-12 the Finance Lead approves purchases above 5,000 SEK. The Operations Manager no longer does.", topic: "purchasing", key: "decision:purchasing:approval-moved", updatedAt: 2 };
+  for (const query of ["purchase approval limit SEK", "purchasing approval", "who approves purchases", "purchase approval Operations Manager"]) {
+    assert.deepEqual(filterNotes([old, moved], query), [moved, old], query);
+  }
+  // An app's note doesn't go above the one the owner approved.
+  const approved = { ...old, approved: true };
+  assert.deepEqual(filterNotes([approved, moved], "purchasing approval"), [approved, moved]);
+  // The same sentence about something else is not a newer version: the search names the older one.
+  const acme = { text: "Invoices for Acme are approved by Dana before the 5th of the month.", updatedAt: 1 };
+  const globex = { text: "Invoices for Globex are approved by Omar before the 9th of the month.", updatedAt: 2 };
+  assert.deepEqual(filterNotes([globex, acme], "who approves invoices for Acme"), [acme, globex]);
+});
+
 const fields = (item) => ({ title: item.title ?? "", body: item.body ?? "" });
 
 test("tokenize keeps non-ASCII words whole instead of fragmenting them", () => {

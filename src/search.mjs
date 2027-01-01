@@ -155,7 +155,39 @@ export function filterNotes(notes, query, max = notes.length) {
     title: `${n.topic || ""} ${n.kind || ""} ${(n.key || "").replace(/[:-]/g, " ")}`,
     body: n.text || "",
   }));
-  return ranked.slice(0, max).map((r) => r.item);
+  return newerFirst(ranked.slice(0, max)).map((r) => r.item);
+}
+
+/** A note of fewer words than this is too short to say that two are about the same thing. */
+const STATEMENT_WORDS_MIN = 4;
+/** How much of the shorter note the other one repeats when both are about the same thing. */
+const SAME_STATEMENT = 0.6;
+
+/**
+ * Puts a note above an older one that says nearly the same thing, for example when who approves purchases
+ * has changed and the two notes have no key in common. Nothing is left out, and the rest of the order stays.
+ * The newer note moves up only when it holds every word of the search that the older one holds, and never
+ * above a note the owner approved unless it is approved as well.
+ */
+function newerFirst(ranked) {
+  const ordered = [];
+  for (const entry of ranked) {
+    const note = { ...entry, words: new Set(tokenize(entry.item.text)) };
+    const at = ordered.findIndex((older) => {
+      const shorter = Math.min(note.words.size, older.words.size);
+      const shared = [...note.words].filter((w) => older.words.has(w)).length;
+      return (
+        (note.item.updatedAt || 0) > (older.item.updatedAt || 0) &&
+        (note.item.approved || !older.item.approved) &&
+        shorter >= STATEMENT_WORDS_MIN &&
+        older.matchedTerms.every((term) => note.matchedTerms.includes(term)) &&
+        shared >= SAME_STATEMENT * shorter
+      );
+    });
+    if (at === -1) ordered.push(note);
+    else ordered.splice(at, 0, note);
+  }
+  return ordered;
 }
 
 export function filterSkills(skills, query) {
