@@ -680,7 +680,7 @@ export class LocalPersonaStore {
       };
       notes[existingIdx] = updated;
       this._writeMemoryFile(slug, notes);
-      return { status: "updated", note: updated };
+      return { status: "updated", note: updated, replaced: snapshotNote(prev) };
     }
 
     if (expectedRevision !== null && expectedRevision !== undefined && expectedRevision !== 0) {

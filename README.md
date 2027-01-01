@@ -107,7 +107,8 @@ source, timestamps) in a capped `history` array (20 prior revisions) inside
 before overwriting a decision they did not write, and can pass
 `expectedRevision` to `persona_save_memory` (0 = create-only) so a write
 based on a stale read fails with a conflict instead of clobbering newer
-memory. Re-saving identical content is a no-op.
+memory. When a save replaces a note, the answer also shows the text it
+replaced. Re-saving identical content is a no-op.
 
 Imports follow the same rule: a keyed note from an export is applied only
 when it is provably newer (`updatedAt` greater than the existing note's);

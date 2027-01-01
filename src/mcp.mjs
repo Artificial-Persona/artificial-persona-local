@@ -95,7 +95,7 @@ function buildToolDefinitions(readOnly, allowInstructionWrites) {
       name: "persona_save_memory",
       title: "Save a private note",
       description:
-        "Save a short note in this persona's local memory. Reuse key to update an existing note; the superseded revision is kept in history. Pass expectedRevision (from persona_search_memory) to fail with a conflict instead of overwriting a note that changed since you read it; 0 means create-only. Never save secrets.",
+        "Save a short note in this persona's local memory. Reuse key to update an existing note; the answer shows the text it replaced, which is also kept in history. Pass expectedRevision (from persona_search_memory) to fail with a conflict instead of overwriting a note that changed since you read it; 0 means create-only. Never save secrets.",
       annotations: OVERWRITE,
       inputSchema: {
         type: "object",
@@ -395,10 +395,15 @@ export function createPersonaMcpServer(store, slug, { readOnly = false, allowIns
           // Keep save responses lean like list/search: history is available
           // explicitly via persona_memory_history.
           const { history: _history, ...note } = saved.note;
+          // The text this save replaced, so an app sees at once what another app had written there.
+          const before = saved.replaced;
+          const replaced = before && before.text !== note.text
+            ? { revision: before.revision, text: before.text, updatedAt: before.updatedAt }
+            : undefined;
           const message = note.lastApproved
             ? "Saved. The owner approved an earlier text of this note, and apps go on seeing that one at the start until they approve this one in the local dashboard."
             : undefined;
-          return jsonText({ ...saved, note, message });
+          return jsonText({ ...saved, note, replaced, message });
         }
 
         case "persona_memory_history":
@@ -425,14 +430,17 @@ export function createPersonaMcpServer(store, slug, { readOnly = false, allowIns
             })
           );
 
-        case "persona_write_file":
-          return jsonText(
-            store.writeFile(slug, {
-              path: args.path,
-              content: args.content,
-              contentBase64: args.contentBase64,
-            })
-          );
+        case "persona_write_file": {
+          const written = store.writeFile(slug, {
+            path: args.path,
+            content: args.content,
+            contentBase64: args.contentBase64,
+          });
+          const message = written.path.toLowerCase() === "/agents.md"
+            ? "Saved as an ordinary file. This did not change the persona's instructions. To change those, use persona_write_instructions."
+            : undefined;
+          return jsonText({ ...written, message });
+        }
 
         case "persona_create_folder":
           return jsonText(store.createFolder(slug, args.path));
