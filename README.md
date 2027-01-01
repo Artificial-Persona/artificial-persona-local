@@ -55,6 +55,23 @@ docker compose up -d
 
 The container binds strictly to `127.0.0.1:4311` and persists persona folders in a local volume. To open the dashboard, print a link with `docker compose exec ap-local node cli.mjs dashboard`.
 
+## Starter example personas
+
+`examples/` holds three ready-made personas for common solo dev setups:
+
+- `open-source-maintainer` for issue triage and release notes
+- `freelance-client` for client updates and scope checks
+- `personal-sandbox` for side projects and weekly reviews
+
+Create a persona and copy an example into it in under a minute:
+
+```sh
+ap-local personas create open-source-maintainer
+cp -R examples/open-source-maintainer/. "$HOME/.artificial-persona-local/personas/open-source-maintainer/"
+```
+
+Swap the folder name to try another one. The copy replaces the starter `AGENTS.md` and adds the example's `SKILL.md` playbooks. Set `AP_LOCAL_DATA_DIR` if you keep your data somewhere else.
+
 ## On-disk layout
 
 Everything is plain, readable, Git-friendly files inside `~/.artificial-persona-local` (override with `AP_LOCAL_DATA_DIR`):
