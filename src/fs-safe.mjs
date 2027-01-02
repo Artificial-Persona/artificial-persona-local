@@ -22,9 +22,10 @@ export function isValidSlug(slug) {
 
 /**
  * Normalizes a POSIX-style virtual path inside a persona folder.
- * Rejects path traversal (".."), backslashes, control characters, and null bytes.
+ * Rejects path traversal (".."), backslashes, control characters, null bytes and drive letters.
+ * Windows gives a colon a meaning anywhere in a path (C:notes, notes.md:stream), so there none is allowed.
  */
-export function normalizeVirtualPath(raw) {
+export function normalizeVirtualPath(raw, platform = process.platform) {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 512) return null;
@@ -37,7 +38,9 @@ export function normalizeVirtualPath(raw) {
   const parts = stripped.split("/").filter(Boolean);
   for (const seg of parts) {
     if (seg === "." || seg === "..") return null;
+    if (platform === "win32" && seg.includes(":")) return null;
   }
+  if (/^[a-z]:$/i.test(parts[0] ?? "")) return null;
   return parts.length ? `/${parts.join("/")}` : "/";
 }
 
@@ -60,7 +63,13 @@ export function normalizeSkillName(raw) {
  */
 export function resolveConfinedPath(rootDir, virtualPath, { allowRoot = false } = {}) {
   const norm = normalizeVirtualPath(virtualPath);
-  if (!norm) throw new Error("Invalid path.");
+  if (!norm) {
+    throw new Error(
+      /^\/*[a-z]:/i.test(String(virtualPath).trim())
+        ? "Invalid path. Give it from the persona's own folder, such as /notes/today.md, without a drive letter."
+        : "Invalid path."
+    );
+  }
   if (norm === "/" && !allowRoot) throw new Error("A file or folder path is required.");
 
   mkdirSync(rootDir, { recursive: true, mode: 0o700 });
@@ -87,7 +96,8 @@ export function resolveConfinedPath(rootDir, virtualPath, { allowRoot = false } 
     }
   }
 
-  const finalPath = path.resolve(realRoot, ...segments);
+  // The path that was checked above, step by step, and no other reading of it.
+  const finalPath = current;
   if (finalPath !== realRoot && !finalPath.startsWith(realRoot + path.sep)) {
     throw new Error("Path escapes persona storage root.");
   }

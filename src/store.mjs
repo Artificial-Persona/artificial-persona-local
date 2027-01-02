@@ -45,7 +45,8 @@ import {
 
 export const MEMORY_FORMAT = "artificial-persona.memory.v1";
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
-export const MAX_NOTE_CHARS = 1200;
+/** The same as on artificialpersona.org, so that every note from there fits. */
+export const MAX_NOTE_CHARS = 2000;
 export const MAX_NOTES_PER_PERSONA = 2000;
 export const MAX_NOTE_HISTORY = 20;
 export const VALID_NOTE_KINDS = [

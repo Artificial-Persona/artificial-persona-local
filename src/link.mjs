@@ -58,9 +58,16 @@ function buildEntry(slug, { mode = "stdio", url, dataDir }) {
 
 const LOCAL_HOOK_MARKER = "ap-local hook ";
 
+/** One argument of a hook's command, which cmd.exe runs on Windows and a POSIX shell elsewhere. */
+export function shellArg(value, platform = process.platform) {
+  // A quote can't be part of a Windows path. A backslash before the closing quote would escape it.
+  if (platform === "win32") return `"${value.replace(/\\+$/, "$&$&")}"`;
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 function localHookCommand(event, slug, format, dataDir) {
   const parts = ["ap-local", "hook", event, "--persona", slug, "--format", format];
-  if (dataDir) parts.push("--data-dir", JSON.stringify(dataDir));
+  if (dataDir) parts.push("--data-dir", shellArg(dataDir));
   return parts.join(" ");
 }
 

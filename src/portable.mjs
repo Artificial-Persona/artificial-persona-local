@@ -101,6 +101,10 @@ export function exportMemoryJson(store, slug) {
  */
 export function importMemoryJson(store, slug, payload, { trust = false } = {}) {
   store.requirePersona(slug);
+  const format = payload?.format;
+  if (format !== undefined && format !== MEMORY_FORMAT) {
+    throw new Error(`Unsupported notes format: ${String(format).slice(0, 80)}. This version reads ${MEMORY_FORMAT}.`);
+  }
   const notes = Array.isArray(payload?.notes)
     ? payload.notes
     : Array.isArray(payload)
@@ -111,6 +115,18 @@ export function importMemoryJson(store, slug, payload, { trust = false } = {}) {
   return store.locked(slug, () => importNotes(store, slug, notes, trust));
 }
 
+/** The format has times in milliseconds. Other tools also write dates such as 2026-12-28T10:00:00+02:00. */
+function toMillis(value) {
+  const ms = typeof value === "string" && Number.isNaN(Number(value)) ? Date.parse(value) : Number(value);
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
+}
+
+function withMillis(note) {
+  if (!note || typeof note !== "object") return note;
+  const { createdAt, updatedAt, expiresAt } = note;
+  return { ...note, createdAt: toMillis(createdAt), updatedAt: toMillis(updatedAt), expiresAt: toMillis(expiresAt) };
+}
+
 function importNotes(store, slug, notes, trust) {
   const existing = store.listNotes(slug, { includeExpired: true });
   const existingTexts = new Set(existing.map((n) => n.text.trim()));
@@ -119,11 +135,22 @@ function importNotes(store, slug, notes, trust) {
   let updated = 0;
   let skipped = 0;
   const conflictDetails = [];
+  const skippedDetails = [];
 
-  for (const item of notes) {
+  for (const [index, raw] of notes.entries()) {
+    const item = withMillis(raw);
     const text = String(item?.text ?? "").trim();
-    if (!text || containsObviousSecret(text)) {
+    // Says which note and why, and never what is in it: it may be a secret.
+    const leaveOut = (reason) => {
       skipped++;
+      skippedDetails.push({ note: index + 1, reason });
+    };
+    if (!text) {
+      leaveOut("it has no text");
+      continue;
+    }
+    if (containsObviousSecret(text)) {
+      leaveOut("it looks like it contains a secret");
       continue;
     }
     const key =
@@ -134,7 +161,7 @@ function importNotes(store, slug, notes, trust) {
     }
     const current = key ? existingByKey.get(key) : null;
     const importedTopic = String(item?.topic || "general").trim().slice(0, 64) || "general";
-    const importedExpiresAt = Number(item?.expiresAt) > 0 ? Number(item.expiresAt) : null;
+    const importedExpiresAt = item.expiresAt;
     const differs =
       current &&
       (current.text.trim() !== text ||
@@ -143,7 +170,7 @@ function importNotes(store, slug, notes, trust) {
         (Number(current.expiresAt) > 0 ? Number(current.expiresAt) : null) !== importedExpiresAt ||
         Boolean(current.pinned) !== Boolean(item?.pinned));
     if (differs) {
-      const importedUpdatedAt = Number(item?.updatedAt) || null;
+      const importedUpdatedAt = item.updatedAt;
       if (!importedUpdatedAt || importedUpdatedAt <= (Number(current.updatedAt) || 0)) {
         conflictDetails.push({
           key,
@@ -163,11 +190,11 @@ function importNotes(store, slug, notes, trust) {
         topic: item?.topic || "general",
         pinned: Boolean(item?.pinned),
         source: typeof item?.source === "string" && item.source ? item.source : "import",
-        history: Array.isArray(item?.history) ? item.history : null,
+        history: Array.isArray(item?.history) ? item.history.map(withMillis) : null,
         revision: Number.isInteger(item?.revision) ? item.revision : null,
-        createdAt: Number(item?.createdAt) || null,
-        updatedAt: Number(item?.updatedAt) || null,
-        expiresAt: item?.expiresAt ?? null,
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
+        expiresAt: item.expiresAt,
         approved: trust,
       });
       if (res.status === "updated") updated++;
@@ -177,11 +204,11 @@ function importNotes(store, slug, notes, trust) {
       existingTexts.add(text);
     } catch (err) {
       if (isStoreError(err)) throw err;
-      skipped++;
+      leaveOut(err.message);
     }
   }
 
-  return { imported, updated, skipped, conflicts: conflictDetails.length, conflictDetails };
+  return { imported, updated, skipped, skippedDetails, conflicts: conflictDetails.length, conflictDetails };
 }
 
 /** Finds the files an archive holds for a persona, and refuses the archive as a whole if one can't be imported. */
@@ -349,6 +376,7 @@ function applyImport(store, slug, plan, trust) {
       const res = importMemoryJson(store, slug, payload, { trust });
       for (const key of ["imported", "updated", "skipped", "conflicts"]) memory[key] += res[key];
       memory.conflictDetails.push(...res.conflictDetails);
+      for (const { note, reason } of res.skippedDetails) plan.skipped.push({ path: `memory.json, note ${note}`, reason });
     } catch (err) {
       if (isStoreError(err)) throw err;
       plan.skipped.push({ path: "memory.json", reason: err.message });

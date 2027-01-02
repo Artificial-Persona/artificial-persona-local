@@ -70,7 +70,7 @@ ap-local personas create open-source-maintainer
 cp -R examples/open-source-maintainer/. "$HOME/.artificial-persona-local/personas/open-source-maintainer/"
 ```
 
-Swap the folder name to try another one. The copy replaces the starter `AGENTS.md` and adds the example's `SKILL.md` playbooks. Set `AP_LOCAL_DATA_DIR` if you keep your data somewhere else.
+Swap the folder name to try another one. The copy replaces the starter `AGENTS.md` and adds the example's `SKILL.md` playbooks. Set `AP_LOCAL_DATA_DIR` if you keep your data somewhere else. On Windows, see [who can open such a folder](SECURITY.md#windows).
 
 ## On-disk layout
 
