@@ -8,7 +8,7 @@ import {
 import { VERSION } from "./config.mjs";
 import { TRASH_DAYS } from "./trash.mjs";
 import { inertFrames } from "./frame.mjs";
-import { isStoreError, VALID_NOTE_KINDS } from "./store.mjs";
+import { isStoreError, MAX_NOTE_CHARS, VALID_NOTE_KINDS } from "./store.mjs";
 import { normalizeVirtualPath } from "./fs-safe.mjs";
 
 const PAGE_CHARS = 16_000;
@@ -101,7 +101,7 @@ function buildToolDefinitions(readOnly, allowInstructionWrites) {
         type: "object",
         required: ["text"],
         properties: {
-          text: { type: "string", maxLength: 1200 },
+          text: { type: "string", maxLength: MAX_NOTE_CHARS },
           kind: { type: "string", enum: VALID_NOTE_KINDS },
           key: { type: "string", maxLength: 120 },
           topic: { type: "string", maxLength: 64 },

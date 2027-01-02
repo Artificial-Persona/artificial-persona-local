@@ -81,12 +81,12 @@ function allowedHost(hostHeader, boundHost) {
   return false;
 }
 
-function allowedOrigin(originHeader, boundHost) {
+/** Only pages that this server sent itself. Another port is another site, such as a project you are developing. */
+function allowedOrigin(originHeader, hostHeader) {
   if (!originHeader) return true;
   try {
     const u = new URL(originHeader);
-    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
-    return allowedHost(u.hostname, boundHost);
+    return (u.protocol === "http:" || u.protocol === "https:") && u.host === hostHeader.toLowerCase();
   } catch {
     return false;
   }
@@ -167,7 +167,7 @@ export function createLocalHttpServer(
       if (!allowedHost(req.headers.host, host)) {
         return sendJson(res, 403, { error: "Forbidden host header." });
       }
-      if (!allowedOrigin(req.headers.origin, host)) {
+      if (!allowedOrigin(req.headers.origin, req.headers.host)) {
         return sendJson(res, 403, { error: "Cross-origin requests are not allowed." });
       }
 
@@ -444,6 +444,7 @@ export function createLocalHttpServer(
           "/index.html": { file: "index.html", type: "text/html; charset=utf-8" },
           "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
           "/search.js": { file: "../src/search.mjs", type: "text/javascript; charset=utf-8" },
+          "/frame.js": { file: "../src/frame.mjs", type: "text/javascript; charset=utf-8" },
           "/styles.css": { file: "styles.css", type: "text/css; charset=utf-8" },
         };
         const asset = assetMap[pathname];

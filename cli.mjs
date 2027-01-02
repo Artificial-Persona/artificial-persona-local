@@ -10,6 +10,7 @@ import {
   loadConfig,
   rotatePersonaToken,
 } from "./src/config.mjs";
+import { showHidden } from "./src/frame.mjs";
 import { createLocalHttpServer } from "./src/http.mjs";
 import { runLocalHook } from "./src/hook.mjs";
 import { linkProject, unlinkProject } from "./src/link.mjs";
@@ -142,9 +143,9 @@ function dashboardCommand(flags) {
   return ["ap-local dashboard", ...given.map((f) => `--${f} ${flags[f]}`)].join(" ");
 }
 
-/** Text that an app or an archive wrote: control characters in it must not redraw the terminal. */
+/** Text that an app or an archive wrote: control characters in it must not redraw the terminal, and hidden ones show. */
 function printable(text) {
-  return String(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "\uFFFD");
+  return showHidden(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "\uFFFD");
 }
 
 function printSkipped(skipped, verb) {
@@ -431,16 +432,25 @@ async function main() {
       const trust = flags.trust === true;
       const raw = readFileSync(file);
       if (file.toLowerCase().endsWith(".json")) {
-        const payload = JSON.parse(raw.toString("utf8"));
+        // Notepad and PowerShell on Windows may put a byte order mark first.
+        const payload = JSON.parse(raw.toString("utf8").replace(/^\uFEFF/, ""));
         const isNew = !store.exists(slug);
         if (isNew) store.createPersona({ slug, displayName: slug });
-        const res = importMemoryJson(store, slug, payload, { trust: trust || isNew });
+        let res;
+        try {
+          res = importMemoryJson(store, slug, payload, { trust: trust || isNew });
+        } catch (err) {
+          // A file that is refused leaves no empty persona behind.
+          if (isNew) store.deletePersona(slug);
+          throw err;
+        }
         console.log(
           `Imported into "${slug}": ${res.imported} added, ${res.updated} updated, ${res.skipped} skipped, ${res.conflicts} conflict(s) not overwritten.`
         );
         for (const c of res.conflictDetails) {
           console.log(`  conflict ${c.key}: existing revision ${c.existingRevision} kept (${c.reason}).`);
         }
+        printSkipped(res.skippedDetails.map(({ note, reason }) => ({ path: `note ${note}`, reason })), "imported");
         return;
       }
       const res = importPersonaZip(store, slug, raw, { trust });

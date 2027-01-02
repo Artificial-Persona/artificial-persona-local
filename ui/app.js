@@ -1,3 +1,4 @@
+import { showHidden } from "./frame.js";
 import { filterNotes, filterSkills } from "./search.js";
 
 const state = {
@@ -23,7 +24,7 @@ function showToast(message, isError = false) {
   el.classList.toggle("error", isError);
   el.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"), 3500);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), Math.max(3500, message.length * 60));
 }
 
 // Kept in this page's own storage and not in a cookie: a browser sends its cookies for 127.0.0.1 to every port,
@@ -205,7 +206,7 @@ function proposalCard(slug, p) {
     const row = document.createElement("span");
     if (line.op === "+") row.className = "diff-add";
     if (line.op === "-") row.className = "diff-del";
-    row.textContent = `${line.op} ${line.text}\n`;
+    row.textContent = `${line.op} ${showHidden(line.text)}\n`;
     diff.appendChild(row);
   }
 
@@ -391,7 +392,7 @@ function renderNotes() {
       badges.appendChild(b);
     }
     const textEl = document.createElement("div");
-    textEl.textContent = n.text;
+    textEl.textContent = showHidden(n.text);
     body.append(badges, textEl);
 
     const del = document.createElement("button");
@@ -417,7 +418,7 @@ function renderNotes() {
       label.className = "muted small note-approved";
       label.textContent = "An app changed this note. Until you approve the change, apps see your approved text when a chat starts:";
       const old = document.createElement("div");
-      old.textContent = n.lastApproved.text;
+      old.textContent = showHidden(n.lastApproved.text);
       body.append(label, old);
       const keep = document.createElement("button");
       keep.type = "button";
@@ -683,8 +684,11 @@ $("input-import-memory").addEventListener("change", async (e) => {
       method: "POST",
       body: JSON.stringify(parsed),
     });
+    const left = res.skippedDetails ?? [];
     showToast(
-      `Imported: ${res.imported} added, ${res.updated} updated, ${res.skipped} skipped, ${res.conflicts ?? 0} conflict(s) not overwritten.`
+      `Imported: ${res.imported} added, ${res.updated} updated, ${res.skipped} skipped, ${res.conflicts ?? 0} conflict(s) not overwritten.` +
+        (left.length ? ` Not imported: ${left.slice(0, 3).map((s) => `note ${s.note} (${s.reason})`).join(", ")}${left.length > 3 ? ` and ${left.length - 3} more` : ""}.` : ""),
+      left.length > 0
     );
     await loadNotes();
   } catch (err) {
